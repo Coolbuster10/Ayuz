@@ -44,12 +44,42 @@ const FILES: [(&str, &str); 9] = [
     ),
 ];
 
-/// Extensions that hide the top bar too. Two of them would fight over it.
-const OTHERS_THAT_HIDE: [&str; 3] = [
-    "ya-hide-top-panel@jiesou.github.io",
-    "hidetopbar@mathieu.bidon.ca",
-    "peek-top-bar-on-fullscreen@marcinjahn.com",
+/// What another extension may do as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    HideBar,
+    BarBackground,
+    ProtectBar,
+}
+
+/// A switch of another extension: schema, key, and the value with which it does the job.
+pub type Condition = (&'static str, &'static str, bool);
+
+/// Without a condition, the extension does the job whenever it is on.
+const OTHERS: [(&str, Job, Option<Condition>); 6] = [
+    ("ya-hide-top-panel@jiesou.github.io", Job::HideBar, None),
+    ("hidetopbar@mathieu.bidon.ca", Job::HideBar, None),
+    ("peek-top-bar-on-fullscreen@marcinjahn.com", Job::HideBar, None),
+    (
+        "just-perfection-desktop@just-perfection",
+        Job::HideBar,
+        Some(("org.gnome.shell.extensions.just-perfection", "panel", false)),
+    ),
+    (
+        "blur-my-shell@aunetx",
+        Job::BarBackground,
+        Some(("org.gnome.shell.extensions.blur-my-shell.panel", "blur", true)),
+    ),
+    ("oled-shift@local", Job::ProtectBar, None),
 ];
+
+/// Another extension that is on.
+pub struct Other {
+    pub job: Job,
+    pub name: String,
+    pub dir: PathBuf,
+    pub condition: Option<Condition>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -180,20 +210,27 @@ pub async fn enable() -> zbus::Result<bool> {
     shell().await?.enable_extension(UUID).await
 }
 
-/// The name of another extension that already hides the top bar.
-pub async fn other_that_hides_the_bar() -> Option<String> {
-    let shell = shell().await.ok()?;
-    for uuid in OTHERS_THAT_HIDE {
+/// Other extensions that are on and may do the same as ours. Only asks, changes nothing.
+pub async fn others() -> Vec<Other> {
+    let Ok(shell) = shell().await else {
+        return Vec::new();
+    };
+    let mut others = Vec::new();
+    for (uuid, job, condition) in OTHERS {
         let Ok(info) = shell.get_extension_info(uuid).await else {
             continue;
         };
-        let active = info.get("state").and_then(|s| f64::try_from(s).ok()) == Some(1.0);
-        if active {
-            let name = info.get("name").and_then(|n| <&str>::try_from(n).ok());
-            return Some(name.unwrap_or(uuid).to_string());
+        let text = |key| info.get(key).and_then(|value| <&str>::try_from(value).ok());
+        if info.get("state").and_then(|s| f64::try_from(s).ok()) == Some(1.0) {
+            others.push(Other {
+                job,
+                name: text("name").unwrap_or(uuid).to_string(),
+                dir: text("path").unwrap_or_default().into(),
+                condition,
+            });
         }
     }
-    None
+    others
 }
 
 #[cfg(test)]

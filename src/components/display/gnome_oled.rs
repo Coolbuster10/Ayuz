@@ -22,10 +22,11 @@ use gtk4::{gio, glib};
 use relm4::adw;
 use relm4::adw::prelude::*;
 use rust_i18n::t;
+use std::path::Path;
 use std::rc::Rc;
 
 use crate::services::config::{AppConfig, Profile};
-use crate::services::gnome_extension::{self, State};
+use crate::services::gnome_extension::{self, Job, Other, State};
 
 const DARKEST: f64 = 20.0;
 const FEATURES: [&str; 4] = [
@@ -35,17 +36,35 @@ const FEATURES: [&str; 4] = [
     "pixel-refresh",
 ];
 
+const AUTOHIDE_SUBTITLE: &str = "oled_care_panel_autohide_subtitle_gnome";
+const TRANSPARENCY_SUBTITLE: &str = "oled_care_transparency_subtitle_gnome";
+const PIXEL_REFRESH_SUBTITLE: &str = "oled_care_pixel_refresh_subtitle_gnome";
+
 /// `None` until the extension is installed.
 fn settings() -> Option<gio::Settings> {
-    let dir = gnome_extension::dir()?.join("schemas");
+    settings_of(&gnome_extension::dir()?, gnome_extension::SCHEMA)
+}
+
+fn settings_of(extension: &Path, schema: &str) -> Option<gio::Settings> {
     let source = gio::SettingsSchemaSource::from_directory(
-        dir,
+        extension.join("schemas"),
         gio::SettingsSchemaSource::default().as_ref(),
         false,
     )
     .ok()?;
-    let schema = source.lookup(gnome_extension::SCHEMA, false)?;
+    let schema = source.lookup(schema, false)?;
     Some(gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None))
+}
+
+/// Reads the switch of the other extension, if it has one for this.
+fn does_its_job(other: &Other) -> bool {
+    let Some((schema, key, value)) = other.condition else {
+        return true;
+    };
+    settings_of(&other.dir, schema).is_some_and(|settings| {
+        // Reading a key that a later version no longer has would end the program.
+        settings.settings_schema().is_some_and(|s| s.has_key(key)) && settings.boolean(key) == value
+    })
 }
 
 #[derive(Clone)]
@@ -59,6 +78,8 @@ struct Groups {
     target_mode: adw::PreferencesGroup,
     oled_care: adw::PreferencesGroup,
     autohide_row: adw::SwitchRow,
+    transparency_row: adw::SwitchRow,
+    pixel_refresh_row: adw::SwitchRow,
 }
 
 fn group(title: &str, description: &str) -> adw::PreferencesGroup {
@@ -69,13 +90,11 @@ fn group(title: &str, description: &str) -> adw::PreferencesGroup {
         .build()
 }
 
-fn switch(group: &adw::PreferencesGroup, title: &str, subtitle: &str) -> adw::SwitchRow {
-    let row = adw::SwitchRow::builder()
+fn switch(title: &str, subtitle: &str) -> adw::SwitchRow {
+    adw::SwitchRow::builder()
         .title(t!(title))
         .subtitle(t!(subtitle))
-        .build();
-    group.add(&row);
-    row
+        .build()
 }
 
 fn note(text: &str) -> gtk::Label {
@@ -109,9 +128,9 @@ impl GnomeOled {
             dimming: group("oled_dimming_group_title", "oled_dimming_group_desc_gnome"),
             target_mode: group("target_mode_group_title", "target_mode_group_desc"),
             oled_care: group("oled_care_group_title", "oled_care_group_desc"),
-            autohide_row: adw::SwitchRow::builder()
-                .title(t!("oled_care_panel_autohide_title_gnome"))
-                .build(),
+            autohide_row: switch("oled_care_panel_autohide_title_gnome", AUTOHIDE_SUBTITLE),
+            transparency_row: switch("oled_care_transparency_title_gnome", TRANSPARENCY_SUBTITLE),
+            pixel_refresh_row: switch("oled_care_pixel_refresh_title", PIXEL_REFRESH_SUBTITLE),
         });
         let this = Self(groups);
         this.0.setup_button.connect_clicked({
@@ -171,12 +190,39 @@ impl GnomeOled {
                 for group in [&groups.dimming, &groups.target_mode, &groups.oled_care] {
                     group.set_visible(true);
                 }
-                let other = relm4::spawn(gnome_extension::other_that_hides_the_bar()).await;
-                if let Ok(Some(other)) = other {
-                    let row = &groups.autohide_row;
-                    row.set_sensitive(false);
-                    row.set_subtitle(&t!("oled_care_panel_autohide_other", name = other));
+                this.warn();
+            }
+        });
+    }
+
+    /// Names other extensions that do the same as one of our switches.
+    fn warn(&self) {
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let others = relm4::spawn(gnome_extension::others()).await;
+            let others = others.unwrap_or_default();
+            let groups = &this.0;
+            for (row, subtitle, job, warning) in [
+                (&groups.autohide_row, AUTOHIDE_SUBTITLE, Job::HideBar, "gnome_other_hides_bar"),
+                (
+                    &groups.transparency_row,
+                    TRANSPARENCY_SUBTITLE,
+                    Job::BarBackground,
+                    "gnome_other_bar_background",
+                ),
+                (
+                    &groups.pixel_refresh_row,
+                    PIXEL_REFRESH_SUBTITLE,
+                    Job::ProtectBar,
+                    "gnome_other_protects_bar",
+                ),
+            ] {
+                let mut text = t!(subtitle).into_owned();
+                for other in others.iter().filter(|o| o.job == job && does_its_job(o)) {
+                    let name = glib::markup_escape_text(&other.name);
+                    text += &format!("\n⚠ {}", t!(warning, name = name));
                 }
+                row.set_subtitle(&text);
             }
         });
     }
@@ -199,31 +245,23 @@ impl GnomeOled {
         groups.dimming.add(&row);
         groups.dimming.add(&note("oled_dimming_warning"));
 
-        let target_mode = switch(
-            &groups.target_mode,
-            "target_mode_switch_title",
-            "target_mode_switch_subtitle_gnome",
-        );
-
-        groups.oled_care.add(&groups.autohide_row);
-        groups
-            .autohide_row
-            .set_subtitle(&t!("oled_care_panel_autohide_subtitle_gnome"));
-        let transparency = switch(
-            &groups.oled_care,
-            "oled_care_transparency_title_gnome",
-            "oled_care_transparency_subtitle_gnome",
-        );
-        let pixel_refresh = switch(
-            &groups.oled_care,
-            "oled_care_pixel_refresh_title",
-            "oled_care_pixel_refresh_subtitle_gnome",
-        );
+        let target_mode = switch("target_mode_switch_title", "target_mode_switch_subtitle_gnome");
+        groups.target_mode.add(&target_mode);
+        for row in [&groups.autohide_row, &groups.transparency_row, &groups.pixel_refresh_row] {
+            groups.oled_care.add(row);
+            // The user may have changed the other extensions since the page was opened.
+            let this = self.clone();
+            row.connect_active_notify(move |row| {
+                if row.is_active() {
+                    this.warn();
+                }
+            });
+        }
         for (key, row) in FEATURES.into_iter().zip([
             &target_mode,
             &groups.autohide_row,
-            &transparency,
-            &pixel_refresh,
+            &groups.transparency_row,
+            &groups.pixel_refresh_row,
         ]) {
             settings.bind(key, row, "active").build();
         }
@@ -231,7 +269,8 @@ impl GnomeOled {
         let minutes = adw::SpinRow::with_range(1.0, 60.0, 1.0);
         minutes.set_title(&t!("oled_care_pixel_refresh_minutes"));
         settings.bind("pixel-refresh-minutes", &minutes, "value").build();
-        pixel_refresh
+        groups
+            .pixel_refresh_row
             .bind_property("active", &minutes, "sensitive")
             .sync_create()
             .build();

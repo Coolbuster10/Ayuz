@@ -34,7 +34,7 @@ Changed by Coolbuster10 on 2026-12-29, based on [Traciges/Ayuz](https://github.c
 
 ### GNOME extension
 
-Dimming, Target Mode, hiding the top bar, its transparency, Pixel Refresh, and GNOME's own overlay for the gestures need the small extension in `gnome-extension/`. Install it on the *Display* page or with `ayuz --install-gnome-extension`, then log out and in once. Everything in it is off until you turn it on.
+Dimming, Target Mode, hiding the top bar, its transparency, Pixel Refresh, and GNOME's own overlay for the gestures need the small extension in `gnome-extension/`. Install it on the *Display* page or with `ayuz --install-gnome-extension`, then restart the laptop, or use Log Out from the power menu (locking the screen is not enough). Everything in it is off until you turn it on. The *Display* page warns you if Yet Another Hide Top Panel, Just Perfection, Blur my Shell or a similar extension already does the same. It never changes their settings.
 
 If the desktop misbehaves, turn it off, from a text console (Ctrl+Alt+F3) if need be:
 
