@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<schemalist>
+  <schema id="org.gnome.shell.extensions.ayuz-oled" path="/org/gnome/shell/extensions/ayuz-oled/">
+    <key name="dimming" type="i">
+      <range min="20" max="100"/>
+      <default>100</default>
+      <summary>Brightness of the picture in percent, 100 is off</summary>
+    </key>
+    <key name="reset-dimming" type="as">
+      <default><![CDATA[['<Super><Alt>0']]]></default>
+      <summary>Shortcut that sets the dimming back to 100, while the picture is dimmed</summary>
+    </key>
+    <key name="target-mode" type="b">
+      <default>false</default>
+      <summary>Dim inactive windows</summary>
+    </key>
+    <key name="autohide-top-bar" type="b">
+      <default>false</default>
+      <summary>Hide the top bar until the mouse touches the top edge</summary>
+    </key>
+    <key name="transparent-top-bar" type="b">
+      <default>false</default>
+      <summary>Transparent top bar</summary>
+    </key>
+    <key name="pixel-refresh" type="b">
+      <default>false</default>
+      <summary>Moving screensaver when idle</summary>
+    </key>
+    <key name="pixel-refresh-minutes" type="i">
+      <range min="1" max="60"/>
+      <default>2</default>
+      <summary>Idle minutes before the pixel refresh</summary>
+    </key>
+  </schema>
+</schemalist>

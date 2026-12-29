@@ -1,0 +1,9 @@
+{
+  "uuid": "ayuz-oled@coolbuster10.github.io",
+  "name": "Ayuz OLED Care",
+  "description": "Dimming, target mode, top bar and pixel refresh for OLED screens. Everything is off until you turn it on in the Ayuz app.",
+  "shell-version": ["51"],
+  "session-modes": ["user", "unlock-dialog"],
+  "settings-schema": "org.gnome.shell.extensions.ayuz-oled",
+  "url": "https://github.com/Traciges/Ayuz"
+}

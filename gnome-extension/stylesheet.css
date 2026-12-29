@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.ayuz-window-veil {
+  background-color: #000000;
+  border-radius: 12px;
+}
+.ayuz-window-veil.square {
+  border-radius: 0;
+}
+#panel.ayuz-transparent {
+  background-color: transparent;
+}
+/* The bar slides over a window: keep it readable. */
+#panel.ayuz-transparent.ayuz-over-window {
+  background-color: rgba(0, 0, 0, 0.6);
+}
