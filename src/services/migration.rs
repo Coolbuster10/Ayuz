@@ -58,7 +58,7 @@ impl LegacyAppConfig {
     /// legacy flat fields. Returns `None` if the file is absent or
     /// unreadable; missing keys default to their type's default.
     pub fn try_load() -> Option<Self> {
-        let path = AppConfig::config_dir()?.join("config.json");
+        let path = AppConfig::path_to_read()?;
         let text = std::fs::read_to_string(&path).ok()?;
         serde_json::from_str(&text).ok()
     }

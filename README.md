@@ -30,6 +30,8 @@ Changed by Coolbuster10 on 2026-12-29, based on [Traciges/Ayuz](https://github.c
 - Pages and groups that the laptop cannot use are hidden. Without `asusd`, the power profile uses power-profiles-daemon and the charge limit uses UPower.
 - Ayuz refuses to run as root. It changes the power profile only when you click it, or press FN+F if you turned that on (off by default).
 
+Build and install for your user only, next to the original Ayuz: `cargo build --release && packaging/install-user.sh`. It has its own menu entry, "Ayuz (Vivobook)", and its own settings.
+
 The keyboard light needs access to this one device. Run once:
 
 ```sh

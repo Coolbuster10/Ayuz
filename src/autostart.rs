@@ -17,17 +17,25 @@
 use directories::BaseDirs;
 use std::path::{Path, PathBuf};
 
-const DESKTOP_FILENAME: &str = "de.guido.ayuz.desktop";
-
 fn autostart_path() -> Option<PathBuf> {
-    BaseDirs::new().map(|d| d.config_dir().join("autostart").join(DESKTOP_FILENAME))
+    BaseDirs::new().map(|d| {
+        d.config_dir()
+            .join("autostart")
+            .join(format!("{}.desktop", crate::APP_ID))
+    })
 }
 
 /// The program that login should start: this one, wherever it was built or installed.
 fn program() -> Option<PathBuf> {
     match std::env::var_os("APPIMAGE") {
         Some(image) => Some(image.into()),
-        None => std::env::current_exe().ok(),
+        // The kernel adds " (deleted)" when an update has replaced the running program.
+        None => std::env::current_exe().ok().map(|path| {
+            match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+                Some(updated) => updated.into(),
+                None => path,
+            }
+        }),
     }
 }
 
@@ -46,7 +54,7 @@ fn entry(program: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Ayuz\n\
+         Name=Ayuz (Vivobook)\n\
          Exec=\"{quoted}\" --hidden\n\
          Hidden=false\n\
          StartupNotify=false\n\
@@ -59,11 +67,7 @@ pub fn is_enabled() -> bool {
     let (Some(path), Some(program)) = (autostart_path(), program()) else {
         return false;
     };
-    let installed = program == Path::new("/usr/bin/ayuz");
-    std::fs::read_to_string(path).is_ok_and(|text| {
-        // Ayuz 1.1.x wrote the bare name.
-        text == entry(&program) || (installed && text.contains("Exec=ayuz --hidden"))
-    })
+    std::fs::read_to_string(path).is_ok_and(|text| text == entry(&program))
 }
 
 pub fn set_enabled(enable: bool) {

@@ -29,11 +29,11 @@ pub struct AyuzTray {
 
 impl Tray for AyuzTray {
     fn id(&self) -> String {
-        "Ayuz".into()
+        crate::APP_ID.into()
     }
 
     fn title(&self) -> String {
-        "Ayuz".into()
+        t!("app_title").into()
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {

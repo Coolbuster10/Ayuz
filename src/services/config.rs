@@ -299,15 +299,22 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn config_dir() -> Option<std::path::PathBuf> {
-        ProjectDirs::from("", "", "ayuz").map(|dirs| dirs.config_dir().to_path_buf())
+        ProjectDirs::from("", "", "ayuz-vivobook").map(|dirs| dirs.config_dir().to_path_buf())
     }
 
     fn config_path() -> Option<std::path::PathBuf> {
         Self::config_dir().map(|dir| dir.join("config.json"))
     }
 
+    /// The own config or, before the first save, the one of the original Ayuz.
+    pub fn path_to_read() -> Option<std::path::PathBuf> {
+        Self::config_path().filter(|path| path.exists()).or_else(|| {
+            ProjectDirs::from("", "", "ayuz").map(|dirs| dirs.config_dir().join("config.json"))
+        })
+    }
+
     fn load_from_disk() -> Self {
-        let Some(path) = Self::config_path() else {
+        let Some(path) = Self::path_to_read() else {
             let mut c = Self::default();
             c.ensure_default_profile();
             return c;

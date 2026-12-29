@@ -26,6 +26,10 @@ use gtk4::gdk;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+/// Not the ID of the original Ayuz, so that both can be installed and run side by side.
+pub(crate) const APP_ID: &str = "io.github.coolbuster10.ayuz";
+pub(crate) const NUMBERPAD_SOCKET: &str = "ayuz-vivobook-numberpad";
+
 const STYLE_CSS: &str = include_str!("../assets/style.css");
 
 fn load_css() {
@@ -63,7 +67,7 @@ fn main() {
     // launch a second GTK app. Instead connect to the already-running Ayuz
     // via its abstract Unix socket and request a NumberPad Active/Idle flip.
     if args.iter().any(|arg| arg == "--toggle-numberpad") {
-        if let Some(addr) = app::abstract_socket_addr("ayuz-numberpad") {
+        if let Some(addr) = app::abstract_socket_addr(NUMBERPAD_SOCKET) {
             use std::io::Write;
             match std::os::unix::net::UnixStream::connect_addr(&addr) {
                 Ok(mut s) => {
@@ -83,7 +87,7 @@ fn main() {
         .filter(|arg| arg != "--hidden" && arg != "--toggle-numberpad")
         .collect();
 
-    gtk4::glib::set_prgname(Some("de.guido.ayuz"));
+    gtk4::glib::set_prgname(Some(APP_ID));
 
     // Initialize libadwaita explicitly before touching any Adwaita API
     if let Err(e) = relm4::adw::init() {
@@ -91,7 +95,7 @@ fn main() {
         std::process::exit(1);
     }
 
-    let a = relm4::RelmApp::new("de.guido.ayuz").with_args(gtk_args);
+    let a = relm4::RelmApp::new(APP_ID).with_args(gtk_args);
     load_css();
     relm4::adw::StyleManager::default().set_color_scheme(relm4::adw::ColorScheme::PreferDark);
     a.run::<app::AppModel>(start_hidden);

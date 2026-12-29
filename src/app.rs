@@ -400,7 +400,7 @@ impl SimpleComponent for AppModel {
         tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
             use tokio::net::UnixListener;
-            let addr = match abstract_socket_addr("ayuz-numberpad") {
+            let addr = match abstract_socket_addr(crate::NUMBERPAD_SOCKET) {
                 Some(a) => a,
                 None => return,
             };
@@ -779,14 +779,15 @@ impl SimpleComponent for AppModel {
             let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
             spacer.set_hexpand(true);
 
-            let version_label = gtk4::Label::new(Some(concat!("v", env!("CARGO_PKG_VERSION"))));
-            version_label.add_css_class("dim-label");
-            version_label.set_valign(gtk4::Align::Center);
+            let about_btn = gtk4::Button::with_label(concat!("v", env!("CARGO_PKG_VERSION")));
+            about_btn.set_css_classes(&["flat", "dim-label"]);
+            about_btn.set_tooltip_text(Some(&t!("about_title")));
+            about_btn.connect_clicked(|btn| about_dialog().present(Some(btn)));
 
             bottom_box.append(&github_btn);
             bottom_box.append(&made_by_label);
             bottom_box.append(&spacer);
-            bottom_box.append(&version_label);
+            bottom_box.append(&about_btn);
 
             sidebar_toolbar.add_bottom_bar(&bottom_box);
         }
@@ -866,6 +867,17 @@ fn show_with_any_of(row: &gtk4::ListBoxRow, groups: Vec<gtk4::Widget>) {
             }
         });
     }
+}
+
+fn about_dialog() -> adw::AboutDialog {
+    adw::AboutDialog::builder()
+        .application_name(t!("app_title"))
+        .application_icon(crate::APP_ID)
+        .version(concat!(env!("CARGO_PKG_VERSION"), " · Vivobook build"))
+        .developers(["Guido Philipp https://github.com/Traciges/Ayuz", "Coolbuster10 (Vivobook build)"])
+        .website("https://github.com/Traciges/Ayuz")
+        .license_type(gtk4::License::Gpl30)
+        .build()
 }
 
 /// Hint group hosted on the keyboard page. Surfaces the ASUS hardware-key
