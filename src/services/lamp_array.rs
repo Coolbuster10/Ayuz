@@ -85,6 +85,11 @@ pub fn is_present() -> bool {
     find().is_some()
 }
 
+/// The number of zones. Only reads, so the light stays as it is.
+pub fn zones() -> io::Result<u16> {
+    LampArray::open().map(|lamp_array| lamp_array.lamps)
+}
+
 /// Finds the report IDs of the three LampArray reports in a HID report descriptor.
 fn report_ids(descriptor: &[u8]) -> Option<ReportIds> {
     let (mut page, mut id) = (0u32, 0u8);
@@ -259,6 +264,13 @@ pub struct Keyboard {
     thread: Option<JoinHandle<()>>,
 }
 
+impl LightMode {
+    /// Needs a program that keeps sending it.
+    pub fn moves(self) -> bool {
+        matches!(self, Self::Breathing | Self::Rainbow)
+    }
+}
+
 impl Keyboard {
     pub fn start(report: impl Fn(Event) + Send + 'static) -> Self {
         let (commands, inbox) = mpsc::channel();
@@ -294,6 +306,7 @@ fn run(inbox: &Receiver<Command>, report: &impl Fn(Event)) {
     let mut light: Option<KeyboardLight> = None;
     let mut began = Instant::now();
     let mut asleep = false;
+    let mut waiting = false;
     let mut failures = 0;
     // When the next report is due; `None` waits for a command.
     let mut due = Some(Instant::now());
@@ -313,6 +326,7 @@ fn run(inbox: &Receiver<Command>, report: &impl Fn(Event)) {
                                 began = Instant::now();
                             }
                             light = Some(new);
+                            waiting = true;
                         }
                         Command::Sleep => asleep = true,
                         Command::Wake => {
@@ -327,6 +341,10 @@ fn run(inbox: &Receiver<Command>, report: &impl Fn(Event)) {
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => {
+                // The last command may not have been carried out yet.
+                if waiting && !asleep {
+                    let _ = draw(&mut lamp_array, light.as_ref(), Instant::now(), report);
+                }
                 // An effect ends with the program: stop at the full color.
                 if let (Some(lamps), Some(light)) = (&lamp_array, light)
                     && light.mode == LightMode::Breathing
@@ -341,6 +359,7 @@ fn run(inbox: &Receiver<Command>, report: &impl Fn(Event)) {
         match draw(&mut lamp_array, light.as_ref(), began, report) {
             Ok(next) => {
                 failures = 0;
+                waiting = false;
                 due = next.map(|frame| Instant::now() + frame);
             }
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
@@ -377,7 +396,7 @@ fn draw(
     let Some(light) = light else {
         return Ok(None);
     };
-    let animated = matches!(light.mode, LightMode::Breathing | LightMode::Rainbow);
+    let animated = light.mode.moves();
     if !lamps.in_control || !animated {
         lamps.take_control()?;
     }

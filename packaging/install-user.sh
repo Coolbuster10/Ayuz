@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the release build for the current user only. No root.
-# Undo: rm ~/.local/bin/ayuz-vivobook ~/.local/share/applications/io.github.coolbuster10.ayuz.desktop \
+# Undo: rm ~/.local/bin/ayuz-vivobook ~/.local/bin/ayuz-vivobook-background ~/.local/share/applications/io.github.coolbuster10.ayuz.desktop \
 #          ~/.local/share/icons/hicolor/512x512/apps/io.github.coolbuster10.ayuz.png
 set -eu
 [ "$(id -u)" != 0 ] || { echo "Run it as your normal user."; exit 1; }
@@ -8,6 +8,7 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 id=io.github.coolbuster10.ayuz
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 install -Dm755 target/release/ayuz "$HOME/.local/bin/ayuz-vivobook"
+install -Dm755 target/release/ayuz-background "$HOME/.local/bin/ayuz-vivobook-background"
 install -Dm644 assets/trayicon.png "$data/icons/hicolor/512x512/apps/$id.png"
 mkdir -p "$data/applications"
 cat > "$data/applications/$id.desktop" <<EOF

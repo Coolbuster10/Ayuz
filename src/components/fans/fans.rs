@@ -21,11 +21,16 @@ use relm4::adw::prelude::*;
 use relm4::prelude::*;
 use rust_i18n::t;
 
-use super::curve_editor::CurveEditor;
-use crate::services::fan_service::{self, CurvePoint, FanStatus};
+use super::curve_editor::{CurveEditor, Limit};
+use crate::services::fan_service::{self, CurvePoint, FanStatus, OwnCurve};
 
 /// The service itself looks at the temperatures this often.
 const REFRESH_SECONDS: u32 = 2;
+
+/// The curves of the service with 6 points instead of 7. Between the points
+/// they are never slower than the original.
+const NORMAL: [(i32, i32); 6] = [(48, 22), (50, 25), (60, 32), (68, 45), (80, 80), (85, 100)];
+const QUIET: [(i32, i32); 6] = [(58, 22), (60, 25), (70, 32), (78, 45), (84, 65), (90, 100)];
 
 /// Live view and controls of `fan-curve.service`. Hidden when it is not installed.
 pub struct FansModel {
@@ -33,10 +38,12 @@ pub struct FansModel {
     status: Result<FanStatus, String>,
     /// A question about the status is under way.
     waiting: bool,
-    /// The curve that the service has saved. `None`: this version cannot save one.
-    saved_curve: Option<Vec<CurvePoint>>,
+    /// The curve that the service has. `None`: this version cannot save one.
+    saved_curve: Option<OwnCurve>,
     /// The curve in the editor differs from the saved one.
     curve_changed: bool,
+    /// Why the last point stopped.
+    limit: Option<Limit>,
     editor: CurveEditor,
 }
 
@@ -47,9 +54,15 @@ pub enum FansMsg {
     Refresh,
     /// The user picked a mode of the service.
     Use(&'static str),
-    CurveMoved,
-    SaveCurve,
-    DiscardCurve,
+    CurveMoved(Option<Limit>),
+    /// A number was typed for the selected point.
+    SetCelsius(i32),
+    SetPercent(i32),
+    RemovePoint,
+    AddPoint,
+    StartFrom(&'static [(i32, i32); 6]),
+    ApplyCurve,
+    ResetCurve,
 }
 
 #[derive(Debug)]
@@ -57,7 +70,7 @@ pub enum FansCommandOutput {
     Status(Result<FanStatus, String>),
     /// The answer to something the user clicked.
     Changed(Result<FanStatus, String>),
-    Curve(Result<Option<Vec<CurvePoint>>, String>),
+    Curve(Result<Option<OwnCurve>, String>),
     CurveSaved(Vec<CurvePoint>, Result<FanStatus, String>),
 }
 
@@ -100,13 +113,26 @@ impl FansModel {
         }
     }
 
+    fn point(&self) -> CurvePoint {
+        let selected = self.editor.selected();
+        selected.map_or(CurvePoint { celsius: 0, percent: 0 }, |(_, point)| point)
+    }
+
+    fn moved(&mut self, limit: Option<Limit>) {
+        self.limit = limit;
+        self.curve_changed =
+            self.saved_curve.as_ref().map(|c| &c.points) != Some(&self.editor.points());
+    }
+
     fn set_status(&mut self, status: Result<FanStatus, String>) {
-        let hottest = status
-            .as_ref()
-            .ok()
-            .and_then(|s| s.temperatures)
-            .map(|(cpu, gpu)| cpu.max(gpu));
-        self.editor.set_temperature(hottest);
+        let live = status.as_ref().ok().and_then(|s| {
+            let (cpu, gpu) = s.temperatures?;
+            Some(CurvePoint {
+                celsius: cpu.max(gpu),
+                percent: i32::try_from(s.fans.as_ref()?.duty_percent).ok()?,
+            })
+        });
+        self.editor.set_live(live);
         self.status = status;
     }
 }
@@ -229,22 +255,91 @@ impl Component for FansModel {
 
                 append = &model.editor.area.clone(),
 
-                append = &gtk::Box {
-                    set_spacing: 12,
-                    set_halign: gtk::Align::End,
+                append = &gtk::Label {
+                    // Always there, so that nothing moves while a point is dragged.
+                    #[watch]
+                    set_label: &model.limit.map(Limit::text).unwrap_or_default(),
+                    add_css_class: "warning",
+                    set_wrap: true,
+                    set_xalign: 0.0,
+                },
 
-                    append = &gtk::Button {
-                        set_label: &t!("fans_curve_discard"),
+                append = &gtk::Box {
+                    set_spacing: 6,
+
+                    append = &gtk::Label {
                         #[watch]
-                        set_sensitive: model.curve_changed,
-                        connect_clicked => FansMsg::DiscardCurve,
+                        set_label: &t!(
+                            "fans_curve_point",
+                            number = model.editor.selected().map_or(0, |(number, _)| number)
+                        ),
+                        set_width_chars: 8,
+                        set_xalign: 0.0,
+                    },
+                    append = &gtk::SpinButton::with_range(0.0, 120.0, 1.0) {
+                        #[watch]
+                        #[block_signal(celsius_handler)]
+                        set_value: model.point().celsius.into(),
+                        connect_value_changed[sender] => move |spin| {
+                            sender.input(FansMsg::SetCelsius(spin.value_as_int()));
+                        } @celsius_handler,
+                    },
+                    append = &gtk::Label { set_label: "°C" },
+                    append = &gtk::SpinButton::with_range(0.0, 100.0, 1.0) {
+                        set_margin_start: 12,
+                        #[watch]
+                        #[block_signal(percent_handler)]
+                        set_value: model.point().percent.into(),
+                        connect_value_changed[sender] => move |spin| {
+                            sender.input(FansMsg::SetPercent(spin.value_as_int()));
+                        } @percent_handler,
+                    },
+                    append = &gtk::Label { set_label: "%" },
+                    append = &gtk::Button {
+                        set_hexpand: true,
+                        set_halign: gtk::Align::End,
+                        set_label: &t!("fans_curve_remove"),
+                        #[watch]
+                        set_visible: !model.editor.can_add(),
+                        #[watch]
+                        set_sensitive: model.editor.can_remove(),
+                        connect_clicked => FansMsg::RemovePoint,
                     },
                     append = &gtk::Button {
-                        set_label: &t!("fans_curve_save"),
-                        add_css_class: "suggested-action",
+                        set_hexpand: true,
+                        set_halign: gtk::Align::End,
+                        set_label: &t!("fans_curve_add"),
+                        #[watch]
+                        set_visible: model.editor.can_add(),
+                        connect_clicked => FansMsg::AddPoint,
+                    },
+                },
+
+                append = &gtk::Box {
+                    set_spacing: 12,
+
+                    append = &gtk::Button {
+                        set_label: &t!("fans_curve_from_normal"),
+                        connect_clicked => FansMsg::StartFrom(&NORMAL),
+                    },
+                    append = &gtk::Button {
+                        set_label: &t!("fans_curve_from_quiet"),
+                        connect_clicked => FansMsg::StartFrom(&QUIET),
+                    },
+                    append = &gtk::Button {
+                        set_hexpand: true,
+                        set_halign: gtk::Align::End,
+                        set_label: &t!("fans_curve_reset"),
                         #[watch]
                         set_sensitive: model.curve_changed,
-                        connect_clicked => FansMsg::SaveCurve,
+                        connect_clicked => FansMsg::ResetCurve,
+                    },
+                    append = &gtk::Button {
+                        set_label: &t!("fans_curve_apply"),
+                        add_css_class: "suggested-action",
+                        #[watch]
+                        set_sensitive: model.curve_changed || !model.mode_is("custom"),
+                        connect_clicked => FansMsg::ApplyCurve,
                     },
                 },
             },
@@ -259,7 +354,7 @@ impl Component for FansModel {
         let installed = fan_service::is_installed();
         let editor = CurveEditor::new({
             let sender = sender.clone();
-            move || sender.input(FansMsg::CurveMoved)
+            move |limit| sender.input(FansMsg::CurveMoved(limit))
         });
 
         let model = FansModel {
@@ -267,6 +362,7 @@ impl Component for FansModel {
             waiting: false,
             saved_curve: None,
             curve_changed: false,
+            limit: None,
             editor,
         };
         let widgets = view_output!();
@@ -304,24 +400,55 @@ impl Component for FansModel {
                     });
                 }
             }
+            // Nothing saved yet: what the editor shows becomes the curve.
+            FansMsg::Use("custom") if self.saved_curve.as_ref().is_some_and(|c| !c.saved) => {
+                sender.input(FansMsg::ApplyCurve);
+            }
             FansMsg::Use(mode) => sender.oneshot_command(async move {
                 FansCommandOutput::Changed(fan_service::request(mode).await)
             }),
-            FansMsg::CurveMoved => {
-                self.curve_changed = self.saved_curve.as_ref() != Some(&self.editor.points());
+            FansMsg::CurveMoved(limit) => self.moved(limit),
+            FansMsg::SetCelsius(celsius) => {
+                let target = CurvePoint {
+                    celsius,
+                    ..self.point()
+                };
+                let limit = self.editor.move_to(target);
+                self.moved(limit);
             }
-            FansMsg::SaveCurve => {
+            FansMsg::SetPercent(percent) => {
+                let target = CurvePoint {
+                    percent,
+                    ..self.point()
+                };
+                let limit = self.editor.move_to(target);
+                self.moved(limit);
+            }
+            FansMsg::RemovePoint => {
+                self.editor.remove();
+                self.moved(None);
+            }
+            FansMsg::AddPoint => {
+                self.editor.add();
+                self.moved(None);
+            }
+            FansMsg::StartFrom(curve) => {
+                self.editor
+                    .set_points(&curve.map(|(celsius, percent)| CurvePoint { celsius, percent }));
+                self.moved(None);
+            }
+            FansMsg::ApplyCurve => {
                 let points = self.editor.points();
                 sender.oneshot_command(async move {
                     let answer = fan_service::set_curve(&points).await;
                     FansCommandOutput::CurveSaved(points, answer)
                 });
             }
-            FansMsg::DiscardCurve => {
+            FansMsg::ResetCurve => {
                 if let Some(saved) = &self.saved_curve {
-                    self.editor.set_points(saved);
+                    self.editor.set_points(&saved.points);
                 }
-                self.curve_changed = false;
+                self.moved(None);
             }
         }
     }
@@ -346,7 +473,10 @@ impl Component for FansModel {
             FansCommandOutput::Changed(Ok(status)) => self.set_status(Ok(status)),
             FansCommandOutput::CurveSaved(points, Ok(status)) => {
                 self.curve_changed = points != self.editor.points();
-                self.saved_curve = Some(points);
+                self.saved_curve = Some(OwnCurve {
+                    points,
+                    saved: true,
+                });
                 self.set_status(Ok(status));
             }
             // The next refresh shows whether the service is still there.
@@ -355,8 +485,8 @@ impl Component for FansModel {
                 let _ = sender.output(error);
             }
             FansCommandOutput::Curve(Ok(curve)) => {
-                if let Some(points) = curve.as_ref().filter(|_| !self.curve_changed) {
-                    self.editor.set_points(points);
+                if let Some(curve) = curve.as_ref().filter(|_| !self.curve_changed) {
+                    self.editor.set_points(&curve.points);
                 }
                 self.saved_curve = curve;
             }

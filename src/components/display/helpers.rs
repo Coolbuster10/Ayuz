@@ -14,12 +14,12 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see https://www.gnu.org/licenses/.
 
-//! Helpers for ICC color profile management and KDE D-Bus utilities.
+//! Helpers for ICC color profile management.
 //!
 //! ICC profiles are embedded in the binary at compile time and extracted to
 //! `~/.config/ayuz/icm/` on first use. Profiles are applied via `kscreen-doctor`.
 
-use crate::services::commands::{resolve_qdbus_path, run_command_blocking};
+use crate::services::commands::run_command_blocking;
 use crate::services::config::AppConfig;
 use rust_i18n::t;
 
@@ -83,15 +83,4 @@ pub(crate) async fn apply_icm_profile(
         base_path.join(filename).display()
     );
     run_command_blocking("kscreen-doctor", &[&arg]).await
-}
-
-/// Invokes a D-Bus method via the `qdbus` command-line tool.
-///
-/// The executable path is resolved once via [`resolve_qdbus_path`], which checks `$PATH` first,
-/// then falls back to known Arch Linux locations (`/usr/lib/qt6/bin/qdbus`,
-/// `/usr/lib/qt5/bin/qdbus`).
-pub(crate) async fn run_qdbus(args: Vec<String>) -> Result<(), String> {
-    let cmd = resolve_qdbus_path();
-    let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_command_blocking(cmd, &args_ref).await
 }

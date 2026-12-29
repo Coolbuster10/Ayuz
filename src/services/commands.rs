@@ -21,7 +21,7 @@ use rust_i18n::t;
 /// Offloads the synchronous [`std::process::Command`] call to a `spawn_blocking` thread so it
 /// does not stall the async runtime. Returns `Err` on spawn failure, non-zero exit code, or
 /// if the blocking task itself panics.
-pub(crate) async fn run_command_blocking(program: &str, args: &[&str]) -> Result<(), String> {
+pub async fn run_command_blocking(program: &str, args: &[&str]) -> Result<(), String> {
     let program_name = program.to_string();
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
 
@@ -49,7 +49,7 @@ pub(crate) async fn run_command_blocking(program: &str, args: &[&str]) -> Result
 ///
 /// Accepts only `&'static str` paths to prevent dynamic injection.
 /// Returns `Err` on spawn failure, non-zero exit code, or task panic.
-pub(crate) async fn pkexec_read_file(path: &'static str) -> Result<String, String> {
+pub async fn pkexec_read_file(path: &'static str) -> Result<String, String> {
     let result = tokio::task::spawn_blocking(move || {
         std::process::Command::new("pkexec")
             .args(["cat", path])
@@ -78,7 +78,7 @@ pub(crate) async fn pkexec_read_file(path: &'static str) -> Result<String, Strin
 ///
 /// Both `path` and `value` are `&'static str` to prevent dynamic injection.
 /// Returns `Err` on spawn failure, non-zero exit code, or task panic.
-pub(crate) async fn pkexec_write_sysfs(path: &'static str, value: &'static str) -> Result<(), String> {
+pub async fn pkexec_write_sysfs(path: &'static str, value: &'static str) -> Result<(), String> {
     let result = tokio::task::spawn_blocking(move || {
         use std::io::Write;
         let mut child = std::process::Command::new("pkexec")
@@ -114,7 +114,7 @@ pub(crate) async fn pkexec_write_sysfs(path: &'static str, value: &'static str) 
 /// cancellation of the blocking task is logged via `tracing::warn!` and
 /// reported as `false`; a clean non-zero exit from `which` is reported as
 /// `false` without logging (that's the expected "not installed" path).
-pub(crate) async fn which_exists(program: &'static str) -> bool {
+pub async fn which_exists(program: &'static str) -> bool {
     let join = tokio::task::spawn_blocking(move || {
         std::process::Command::new("which")
             .arg(program)
@@ -133,6 +133,12 @@ pub(crate) async fn which_exists(program: &'static str) -> bool {
     }
 }
 
+/// Like [`which_exists`], without starting a program.
+pub fn which_exists_blocking(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+}
+
 static QDBUS_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Returns the path to the `qdbus` executable, resolved once and cached.
@@ -140,7 +146,7 @@ static QDBUS_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Searches `$PATH` for `qdbus`, `qdbus6`, and `qdbus-qt6` in order, then falls back to a
 /// set of known fixed locations (Fedora `/usr/bin/qdbus6`, Arch Qt6/Qt5 lib paths).
 /// Returns the bare string `"qdbus"` as a last resort if nothing is found.
-pub(crate) fn resolve_qdbus_path() -> &'static str {
+pub fn resolve_qdbus_path() -> &'static str {
     QDBUS_PATH.get_or_init(|| {
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in path_var.split(':') {
@@ -185,16 +191,27 @@ fn desktop_is(name_upper: &str) -> bool {
 }
 
 /// Returns `true` if the current desktop session is KDE Plasma.
-pub(crate) fn is_kde_desktop() -> bool {
+pub fn is_kde_desktop() -> bool {
     desktop_is("KDE")
 }
 
 /// Returns `true` if the current desktop session is GNOME.
-pub(crate) fn is_gnome_desktop() -> bool {
+pub fn is_gnome_desktop() -> bool {
     desktop_is("GNOME")
 }
 
 /// Returns `true` if the current desktop session is COSMIC.
-pub(crate) fn is_cosmic_desktop() -> bool {
+pub fn is_cosmic_desktop() -> bool {
     desktop_is("COSMIC")
+}
+
+/// Invokes a D-Bus method via the `qdbus` command-line tool.
+///
+/// The executable path is resolved once via [`resolve_qdbus_path`], which checks `$PATH` first,
+/// then falls back to known Arch Linux locations (`/usr/lib/qt6/bin/qdbus`,
+/// `/usr/lib/qt5/bin/qdbus`).
+pub async fn run_qdbus(args: Vec<String>) -> Result<(), String> {
+    let cmd = resolve_qdbus_path();
+    let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_command_blocking(cmd, &args_ref).await
 }

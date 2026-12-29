@@ -36,6 +36,9 @@ const APART: i32 = 2;
 
 /// The plot shows 30 to 100 °C and 0 to 100 %.
 const PLOT_END: i32 = 100;
+const FEWEST: usize = 5;
+const MOST: usize = 6;
+
 const LEFT: f64 = 48.0;
 const RIGHT: f64 = 16.0;
 const TOP: f64 = 12.0;
@@ -43,11 +46,43 @@ const BOTTOM: f64 = 28.0;
 const POINT_RADIUS: f64 = 6.0;
 const REACH: f64 = 28.0;
 
+/// The rule of the fan service that has stopped a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Coolest,
+    Hottest,
+    Slowest,
+    Fastest,
+    /// Slower than the point before, or faster than the one after.
+    NeverFalls,
+    /// Next to another point.
+    Apart,
+    LastIsFull,
+}
+
+impl Limit {
+    pub fn text(self) -> String {
+        match self {
+            Self::Coolest => t!("fans_limit_coolest", celsius = COOLEST),
+            Self::Hottest => t!("fans_limit_hottest", celsius = HOTTEST),
+            Self::Slowest => t!("fans_limit_slowest", percent = SLOWEST),
+            Self::Fastest => t!("fans_limit_fastest"),
+            Self::NeverFalls => t!("fans_limit_never_falls"),
+            Self::Apart => t!("fans_limit_apart", celsius = APART),
+            Self::LastIsFull => t!("fans_limit_last", celsius = HOTTEST),
+        }
+        .to_string()
+    }
+}
+
 #[derive(Default)]
 struct State {
     points: Vec<CurvePoint>,
     selected: usize,
-    celsius: Option<i32>,
+    /// The point that was taken out, to put it back.
+    removed: Option<CurvePoint>,
+    /// Temperature and speed now.
+    live: Option<CurvePoint>,
 }
 
 #[derive(Clone)]
@@ -57,8 +92,9 @@ pub struct CurveEditor {
 }
 
 impl CurveEditor {
-    /// `on_move` runs whenever the user has moved a point.
-    pub fn new(on_move: impl Fn() + 'static) -> Self {
+    /// `on_change` runs whenever the user has moved or selected a point, with
+    /// the rule that has stopped it.
+    pub fn new(on_change: impl Fn(Option<Limit>) + 'static) -> Self {
         let area = gtk::DrawingArea::builder()
             .content_height(260)
             .hexpand(true)
@@ -67,7 +103,7 @@ impl CurveEditor {
             .build();
         area.update_property(&[gtk::accessible::Property::Label(&t!("fans_curve_title"))]);
         let state = Rc::new(RefCell::new(State::default()));
-        let on_move = Rc::new(on_move);
+        let on_change: Rc<dyn Fn(Option<Limit>)> = Rc::new(on_change);
 
         area.set_draw_func(glib::clone!(
             #[strong]
@@ -86,6 +122,8 @@ impl CurveEditor {
         drag.connect_drag_begin(glib::clone!(
             #[strong]
             state,
+            #[strong]
+            on_change,
             move |drag, x, y| {
                 let Some(area) = drag.widget() else { return };
                 let plot = Plot::of(&area);
@@ -98,8 +136,10 @@ impl CurveEditor {
                         state.selected = index;
                         // Keeps the scrolled page from taking over the movement.
                         drag.set_state(gtk::EventSequenceState::Claimed);
+                        drop(state);
                         area.grab_focus();
                         area.queue_draw();
+                        on_change(None);
                     }
                     _ => {
                         drag.set_state(gtk::EventSequenceState::Denied);
@@ -111,13 +151,14 @@ impl CurveEditor {
             #[strong]
             state,
             #[strong]
-            on_move,
+            on_change,
             move |drag, dx, dy| {
                 let (Some(area), Some((x, y))) = (drag.widget(), drag.start_point()) else {
                     return;
                 };
                 let target = Plot::of(&area).point_at(x + dx, y + dy);
-                move_selected(&state, target, &area, on_move.as_ref());
+                on_change(move_selected(&state, target));
+                area.queue_draw();
             }
         ));
         area.add_controller(drag);
@@ -145,11 +186,13 @@ impl CurveEditor {
                     gdk::Key::Down => target.percent -= 1,
                     _ => return glib::Propagation::Proceed,
                 }
-                if matches!(key, gdk::Key::Page_Up | gdk::Key::Page_Down) {
-                    area.queue_draw();
+                let limit = if matches!(key, gdk::Key::Page_Up | gdk::Key::Page_Down) {
+                    None
                 } else {
-                    move_selected(&state, target, &area, on_move.as_ref());
-                }
+                    move_selected(&state, target)
+                };
+                area.queue_draw();
+                on_change(limit);
                 glib::Propagation::Stop
             }
         ));
@@ -163,55 +206,143 @@ impl CurveEditor {
     }
 
     pub fn set_points(&self, points: &[CurvePoint]) {
-        self.state.borrow_mut().points = points.to_vec();
+        let mut state = self.state.borrow_mut();
+        state.points = points.to_vec();
+        state.selected = state.selected.min(points.len().saturating_sub(1));
+        state.removed = None;
         self.area.queue_draw();
     }
 
-    /// The temperature that decides now, drawn as a vertical line.
-    pub fn set_temperature(&self, celsius: Option<i32>) {
-        self.state.borrow_mut().celsius = celsius;
+    /// The temperature that decides and the speed now.
+    pub fn set_live(&self, live: Option<CurvePoint>) {
+        self.state.borrow_mut().live = live;
         self.area.queue_draw();
+    }
+
+    /// Its number, counted from 1, and its place.
+    pub fn selected(&self) -> Option<(usize, CurvePoint)> {
+        let state = self.state.borrow();
+        let point = *state.points.get(state.selected)?;
+        Some((state.selected + 1, point))
+    }
+
+    /// Moves the selected point, for numbers that were typed.
+    pub fn move_to(&self, target: CurvePoint) -> Option<Limit> {
+        self.area.queue_draw();
+        move_selected(&self.state, target)
+    }
+
+    /// The last point stays: it is the one with 100 %.
+    pub fn can_remove(&self) -> bool {
+        let state = self.state.borrow();
+        state.points.len() > FEWEST && state.selected + 1 < state.points.len()
+    }
+
+    pub fn remove(&self) {
+        if self.can_remove() {
+            let mut state = self.state.borrow_mut();
+            let selected = state.selected;
+            state.removed = Some(state.points.remove(selected));
+            self.area.queue_draw();
+        }
+    }
+
+    pub fn can_add(&self) -> bool {
+        let state = self.state.borrow();
+        state.points.len() < MOST && place_for_one_more(&state.points, state.removed).is_some()
+    }
+
+    pub fn add(&self) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        if state.points.len() < MOST
+            && let Some((index, point)) = place_for_one_more(&state.points, state.removed.take())
+        {
+            state.points.insert(index, point);
+            state.selected = index;
+            self.area.queue_draw();
+        }
     }
 }
 
-fn move_selected(
-    state: &RefCell<State>,
+fn move_selected(state: &RefCell<State>, target: CurvePoint) -> Option<Limit> {
+    let mut state = state.borrow_mut();
+    let index = state.selected;
+    let (moved, limit) = limited(&state.points, index, target)?;
+    state.points[index] = moved;
+    limit
+}
+
+/// The allowed place nearest to `target` for the point `index`, between its
+/// neighbours, and the rule that made it differ.
+fn limited(
+    points: &[CurvePoint],
+    index: usize,
     target: CurvePoint,
-    area: &gtk::Widget,
-    on_move: &dyn Fn(),
-) {
-    let mut borrowed = state.borrow_mut();
-    let index = borrowed.selected;
-    let Some(moved) = limited(&borrowed.points, index, target) else {
-        return;
-    };
-    if borrowed.points[index] == moved {
-        return;
-    }
-    borrowed.points[index] = moved;
-    drop(borrowed);
-    area.queue_draw();
-    on_move();
-}
-
-/// The allowed place nearest to `target` for the point `index`, between its neighbours.
-fn limited(points: &[CurvePoint], index: usize, target: CurvePoint) -> Option<CurvePoint> {
+) -> Option<(CurvePoint, Option<Limit>)> {
     points.get(index)?;
     let before = index.checked_sub(1).map(|i| points[i]);
     let after = points.get(index + 1);
-    let coolest = before.map_or(COOLEST, |p| p.celsius + APART);
-    let hottest = after.map_or(HOTTEST, |p| p.celsius - APART);
-    let slowest = before.map_or(SLOWEST, |p| p.percent);
-    let fastest = after.map_or(100, |p| p.percent);
-    Some(CurvePoint {
-        celsius: target.celsius.max(coolest).min(hottest),
-        // The last point is always 100 %.
-        percent: if after.is_none() {
-            100
-        } else {
-            target.percent.max(slowest).min(fastest)
-        },
-    })
+    let (coolest, too_cool) = before.map_or((COOLEST, Limit::Coolest), |p| {
+        (p.celsius + APART, Limit::Apart)
+    });
+    let (hottest, too_hot) = after.map_or((HOTTEST, Limit::Hottest), |p| {
+        (p.celsius - APART, Limit::Apart)
+    });
+    let (slowest, too_slow) = match before {
+        Some(p) if p.percent > SLOWEST => (p.percent, Limit::NeverFalls),
+        _ => (SLOWEST, Limit::Slowest),
+    };
+    let (fastest, too_fast) = match after {
+        Some(p) if p.percent < 100 => (p.percent, Limit::NeverFalls),
+        _ => (100, Limit::Fastest),
+    };
+    let (percent, speed_limit) = if after.is_none() {
+        (100, (target.percent < 100).then_some(Limit::LastIsFull))
+    } else {
+        within(target.percent, (slowest, too_slow), (fastest, too_fast))
+    };
+    let (celsius, limit) = within(target.celsius, (coolest, too_cool), (hottest, too_hot));
+    Some((CurvePoint { celsius, percent }, speed_limit.or(limit)))
+}
+
+fn within(value: i32, low: (i32, Limit), high: (i32, Limit)) -> (i32, Option<Limit>) {
+    if value < low.0 {
+        (low.0, Some(low.1))
+    } else if value > high.0 {
+        (high.0, Some(high.1))
+    } else {
+        (value, None)
+    }
+}
+
+/// Where the removed point was, if it still fits there, or else in the middle of the widest gap.
+fn place_for_one_more(
+    points: &[CurvePoint],
+    removed: Option<CurvePoint>,
+) -> Option<(usize, CurvePoint)> {
+    if let Some(point) = removed {
+        let index = points.partition_point(|p| p.celsius < point.celsius);
+        let fits_after = index.checked_sub(1).is_none_or(|i| {
+            points[i].celsius + APART <= point.celsius && points[i].percent <= point.percent
+        });
+        // Never behind the last one, which has the 100 %.
+        let fits_before = points.get(index).is_some_and(|p| {
+            point.celsius + APART <= p.celsius && point.percent <= p.percent
+        });
+        if fits_after && fits_before {
+            return Some((index, point));
+        }
+    }
+    let (index, pair) = points
+        .windows(2)
+        .enumerate()
+        .max_by_key(|(_, pair)| pair[1].celsius - pair[0].celsius)?;
+    let middle = CurvePoint {
+        celsius: (pair[0].celsius + pair[1].celsius) / 2,
+        percent: (pair[0].percent + pair[1].percent) / 2,
+    };
+    (pair[1].celsius - pair[0].celsius >= 2 * APART).then_some((index + 1, middle))
 }
 
 struct Plot {
@@ -332,15 +463,26 @@ fn draw(
     cr.line_to(plot.x(PLOT_END), plot.y(last.percent));
     cr.stroke()?;
 
-    if let Some(celsius) = state.celsius {
-        paint(&text, 0.8);
+    if let Some(live) = state.live {
+        let x = plot.x(live.celsius.clamp(COOLEST, PLOT_END));
+        let y = plot.y(live.percent);
+        paint(&text, 0.5);
         cr.set_line_width(1.5);
         cr.set_dash(&[4.0, 4.0], 0.0);
-        let x = plot.x(celsius.clamp(COOLEST, PLOT_END));
         cr.move_to(x, plot.y(0));
         cr.line_to(x, plot.y(100));
         cr.stroke()?;
         cr.set_dash(&[], 0.0);
+        // A diamond, so that nobody takes it for a point of the curve.
+        paint(&text, 1.0);
+        for (dx, dy) in [(0.0, -7.0), (7.0, 0.0), (0.0, 7.0), (-7.0, 0.0)] {
+            cr.line_to(x + dx, y + dy);
+        }
+        cr.close_path();
+        cr.fill()?;
+        let label = t!("fans_curve_now", celsius = live.celsius, percent = live.percent);
+        let left = x > plot.width * 0.6;
+        write(&label, if left { x - 8.0 } else { x + 8.0 }, plot.y(96), f64::from(left));
     }
 
     for (index, point) in state.points.iter().enumerate() {
@@ -379,13 +521,29 @@ mod tests {
     fn points_stay_within_the_limits_of_the_service() {
         let points = [at(48, 22), at(60, 32), at(85, 100)];
         let to = |index, celsius, percent| limited(&points, index, at(celsius, percent)).unwrap();
-        assert_eq!(to(0, -99, 0), at(30, 22));
-        assert_eq!(to(0, 99, 99), at(58, 32));
-        assert_eq!(to(1, 0, 0), at(50, 22));
-        assert_eq!(to(1, 99, 200), at(83, 100));
-        assert_eq!(to(2, 120, 10), at(90, 100));
-        assert_eq!(to(2, 0, 0), at(62, 100));
+        assert_eq!(to(0, 50, 25), (at(50, 25), None));
+        assert_eq!(to(0, 20, 25), (at(30, 25), Some(Limit::Coolest)));
+        assert_eq!(to(0, 40, 0), (at(40, 22), Some(Limit::Slowest)));
+        assert_eq!(to(0, 99, 30), (at(58, 30), Some(Limit::Apart)));
+        assert_eq!(to(0, 40, 50), (at(40, 32), Some(Limit::NeverFalls)));
+        assert_eq!(to(1, 0, 40), (at(50, 40), Some(Limit::Apart)));
+        assert_eq!(to(1, 70, 200), (at(70, 100), Some(Limit::Fastest)));
+        assert_eq!(to(2, 120, 100), (at(90, 100), Some(Limit::Hottest)));
+        assert_eq!(to(2, 80, 10), (at(80, 100), Some(Limit::LastIsFull)));
         assert_eq!(limited(&points, 3, at(0, 0)), None);
+    }
+
+    #[test]
+    fn a_removed_point_comes_back() {
+        let points = [at(48, 22), at(60, 32), at(85, 100)];
+        assert_eq!(place_for_one_more(&points, Some(at(40, 22))), Some((0, at(40, 22))));
+        assert_eq!(place_for_one_more(&points, Some(at(70, 50))), Some((2, at(70, 50))));
+        // Its place is taken, it would break a rule, or it is not known.
+        let middle = Some((2, at(72, 66)));
+        for removed in [Some(at(61, 40)), Some(at(70, 20)), Some(at(88, 100)), None] {
+            assert_eq!(place_for_one_more(&points, removed), middle);
+        }
+        assert_eq!(place_for_one_more(&[at(87, 90), at(90, 100)], None), None);
     }
 
     #[test]

@@ -17,7 +17,6 @@
 use relm4::adw;
 use relm4::adw::prelude::*;
 use rust_i18n::t;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 const SCROLL_ANIMATION_DELAY_MS: u64 = 150;
@@ -48,6 +47,18 @@ pub fn sorted_nav_items() -> Vec<(&'static str, &'static str, &'static str)> {
         items.sort_by(|a, b| t!(a.1).as_ref().cmp(t!(b.1).as_ref()));
     }
     items
+}
+
+/// GNOME has a top bar where KDE and COSMIC have a panel.
+fn title_key_here(key: &'static str) -> &'static str {
+    if !crate::services::commands::is_gnome_desktop() {
+        return key;
+    }
+    match key {
+        "oled_care_panel_autohide_title" => "oled_care_panel_autohide_title_gnome",
+        "oled_care_transparency_title" => "oled_care_transparency_title_gnome",
+        key => key,
+    }
 }
 
 struct SearchItem {
@@ -485,9 +496,9 @@ pub fn setup(
     content_stack: &adw::ViewStack,
     content_nav_page: &adw::NavigationPage,
     sidebar_list: &gtk4::ListBox,
-    widget_map: HashMap<&'static str, gtk4::Widget>,
+    widget_map: crate::app::WidgetMap,
+    on_open: impl Fn() + 'static,
 ) -> SearchWidgets {
-    let widget_map = Rc::new(widget_map);
     let sorted_items = Rc::new(sorted_items);
 
     // Search results
@@ -532,6 +543,7 @@ pub fn setup(
         let active = bar.is_search_mode();
         search_toggle_n.set_active(active);
         if active {
+            on_open();
             content_stack_n.set_visible_child_name("search");
             nav_page_n.set_title(&t!("search_results_title"));
         } else {
@@ -562,11 +574,12 @@ pub fn setup(
 
         let mut found = false;
         for item in SEARCH_INDEX {
-            // Hidden groups are not for this laptop.
-            if widget_map_c.get(item.component_key).is_some_and(|w| !w.get_visible()) {
+            // Hidden groups are not for this laptop, and hidden pages were never built.
+            let widget = widget_map_c.borrow().get(item.component_key).cloned();
+            if !widget.as_ref().is_some_and(|w| w.get_visible()) {
                 continue;
             }
-            let title = t!(item.title_key);
+            let title = t!(title_key_here(item.title_key));
             if title.to_lowercase().contains(&text) {
                 found = true;
                 let row = adw::ActionRow::new();
@@ -583,7 +596,7 @@ pub fn setup(
                     .iter()
                     .position(|&(_, _, name)| name == item.page_name)
                     .unwrap_or(0) as i32;
-                let target_widget = widget_map_c.get(item.component_key).cloned();
+                let target_widget = widget.clone();
                 row.connect_activated(move |_| {
                     if let Some(r) = sidebar_i.row_at_index(page_idx) {
                         sidebar_i.select_row(Some(&r));

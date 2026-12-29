@@ -6,6 +6,20 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Traciges/Ayuz"
 description = "Unofficial MyAsus Clone for Asus Laptops"
 authors = ["Guido Philipp"]
+default-run = "ayuz"
+
+# Everything that needs no window. The background program must stay free of GTK.
+[lib]
+name = "ayuz_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ayuz"
+path = "src/main.rs"
+
+[[bin]]
+name = "ayuz-background"
+path = "src/background.rs"
 
 [dependencies]
 relm4 = { version = "0.10", features = ["libadwaita"] }
@@ -13,7 +27,7 @@ libadwaita = { version = "0.8", features = ["v1_8"] }
 gtk4 = { version = "0.10", features = ["v4_14"] }
 gtk4-layer-shell = "0.6"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "net", "signal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
@@ -37,6 +51,7 @@ lto = "thin"
 section = "utils"
 assets = [
     ["target/release/ayuz", "usr/bin/ayuz", "755"],
+    ["target/release/ayuz-background", "usr/bin/ayuz-background", "755"],
     ["packaging/de.guido.ayuz.desktop", "usr/share/applications/", "644"],
     ["packaging/de.guido.ayuz.metainfo.xml", "usr/share/metainfo/", "644"],
     ["assets/trayicon.png", "usr/share/icons/hicolor/128x128/apps/de.guido.ayuz.png", "644"],
@@ -47,6 +62,7 @@ assets = [
 [package.metadata.generate-rpm]
 assets = [
     { source = "target/release/ayuz", dest = "/usr/bin/ayuz", mode = "755" },
+    { source = "target/release/ayuz-background", dest = "/usr/bin/ayuz-background", mode = "755" },
     { source = "packaging/de.guido.ayuz.desktop", dest = "/usr/share/applications/de.guido.ayuz.desktop", mode = "644" },
     { source = "packaging/de.guido.ayuz.metainfo.xml", dest = "/usr/share/metainfo/de.guido.ayuz.metainfo.xml", mode = "644" },
     { source = "assets/trayicon.png", dest = "/usr/share/icons/hicolor/128x128/apps/de.guido.ayuz.png", mode = "644" },

@@ -22,6 +22,7 @@ use relm4::prelude::*;
 use rust_i18n::t;
 use tokio::sync::watch;
 
+use crate::services::dbus::LogindManagerProxy;
 use crate::services::config::AppConfig;
 use crate::services::dbus::system_bus_connection;
 
@@ -47,18 +48,6 @@ trait SensorProxy {
     fn light_level(&self) -> zbus::Result<f64>;
     #[zbus(property)]
     fn has_ambient_light(&self) -> zbus::Result<bool>;
-}
-
-#[zbus::proxy(
-    interface = "org.freedesktop.login1.Manager",
-    default_service = "org.freedesktop.login1",
-    default_path = "/org/freedesktop/login1"
-)]
-pub(crate) trait LogindManager {
-    #[zbus(signal)]
-    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
-    fn get_session(&self, session_id: &str) -> zbus::Result<zbus::zvariant::OwnedObjectPath>;
-    fn get_session_by_pid(&self, pid: u32) -> zbus::Result<zbus::zvariant::OwnedObjectPath>;
 }
 
 #[zbus::proxy(

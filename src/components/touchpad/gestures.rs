@@ -20,30 +20,31 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
 use rust_i18n::t;
-use tokio::sync::watch;
 
-use crate::services::config::AppConfig;
-use crate::services::edge_gestures;
+use crate::services::background;
+use crate::services::commands::{is_gnome_desktop, is_kde_desktop, which_exists_blocking};
+use crate::services::config::{AppConfig, GestureSettings};
+use crate::services::gnome_extension::{self, State};
 
+/// Settings of the edge gestures. The background program carries them out.
 pub struct GesturesModel {
     active: bool,
-    loop_tx: Option<watch::Sender<bool>>,
-    brightnessctl_available: bool,
-    playerctl_available: bool,
+    settings: GestureSettings,
+    brightness_possible: bool,
+    /// GNOME without our extension: no smooth steps and nothing to see while seeking.
+    extension_missing: bool,
 }
 
 #[derive(Debug)]
 pub enum GesturesMsg {
-    ToggleGestures(bool),
-    LoadProfile(bool),
-}
-
-#[derive(Debug)]
-pub enum GesturesCommandOutput {
-    DepsChecked {
-        brightnessctl: bool,
-        playerctl: bool,
-    },
+    Toggle(bool),
+    Volume(bool),
+    Brightness(bool),
+    Seek(bool),
+    PlayPause(bool),
+    Sensitivity(u32),
+    Swap(bool),
+    LoadProfile(bool, GestureSettings),
 }
 
 const GESTURE_IMG: &[u8] = include_bytes!("../../../assets/img/gesture.png");
@@ -53,7 +54,8 @@ impl Component for GesturesModel {
     type Init = ();
     type Input = GesturesMsg;
     type Output = String;
-    type CommandOutput = GesturesCommandOutput;
+    /// Whether the extension is missing.
+    type CommandOutput = bool;
 
     view! {
         adw::PreferencesGroup {
@@ -62,9 +64,18 @@ impl Component for GesturesModel {
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {
-                #[watch]
-                set_visible: !model.brightnessctl_available || !model.playerctl_available,
+                set_visible: !model.brightness_possible,
                 set_label: &t!("gestures_deps_missing_warning"),
+            },
+
+            add = &gtk::Label {
+                #[watch]
+                set_visible: model.extension_missing,
+                set_label: &t!("gestures_extension_hint"),
+                add_css_class: "dim-label",
+                set_wrap: true,
+                set_xalign: 0.0,
+                set_margin_bottom: 12,
             },
 
             add = &gtk::Box {
@@ -80,35 +91,104 @@ impl Component for GesturesModel {
                 append = &gtk::ListBox {
                     set_hexpand: true,
                     set_valign: gtk::Align::Start,
+                    set_selection_mode: gtk::SelectionMode::None,
                     add_css_class: "boxed-list",
 
                     append = &adw::SwitchRow {
                         set_title: &t!("gestures_toggle_title"),
-
                         #[watch]
                         set_active: model.active,
-
-                        #[watch]
-                        set_sensitive: model.brightnessctl_available && model.playerctl_available,
-
                         connect_active_notify[sender] => move |s| {
-                            sender.input(GesturesMsg::ToggleGestures(s.is_active()));
+                            sender.input(GesturesMsg::Toggle(s.is_active()));
+                        },
+                    },
+
+                    append = &adw::SwitchRow {
+                        set_title: &t!("gestures_volume_title"),
+                        set_subtitle: &t!("gestures_volume_subtitle"),
+                        #[watch]
+                        set_sensitive: model.active,
+                        #[watch]
+                        set_active: model.settings.volume,
+                        connect_active_notify[sender] => move |s| {
+                            sender.input(GesturesMsg::Volume(s.is_active()));
+                        },
+                    },
+
+                    append = &adw::SwitchRow {
+                        set_title: &t!("gestures_brightness_title"),
+                        set_subtitle: &t!("gestures_brightness_subtitle"),
+                        set_visible: model.brightness_possible,
+                        #[watch]
+                        set_sensitive: model.active,
+                        #[watch]
+                        set_active: model.settings.brightness,
+                        connect_active_notify[sender] => move |s| {
+                            sender.input(GesturesMsg::Brightness(s.is_active()));
+                        },
+                    },
+
+                    append = &adw::SwitchRow {
+                        set_title: &t!("gestures_seek_title"),
+                        set_subtitle: &t!("gestures_seek_subtitle"),
+                        #[watch]
+                        set_sensitive: model.active,
+                        #[watch]
+                        set_active: model.settings.seek,
+                        connect_active_notify[sender] => move |s| {
+                            sender.input(GesturesMsg::Seek(s.is_active()));
+                        },
+                    },
+
+                    append = &adw::SwitchRow {
+                        set_title: &t!("gestures_tap_title"),
+                        set_subtitle: &t!("gestures_tap_subtitle"),
+                        #[watch]
+                        set_sensitive: model.active,
+                        #[watch]
+                        set_active: model.settings.play_pause,
+                        connect_active_notify[sender] => move |s| {
+                            sender.input(GesturesMsg::PlayPause(s.is_active()));
                         },
                     },
 
                     append = &adw::ActionRow {
-                        set_title: &t!("gestures_volume_title"),
-                        set_subtitle: &t!("gestures_volume_subtitle"),
+                        set_title: &t!("gestures_sensitivity_title"),
+                        #[watch]
+                        set_sensitive: model.active,
+
+                        add_suffix = &gtk::Scale {
+                            set_orientation: gtk::Orientation::Horizontal,
+                            set_range: (50.0, 200.0),
+                            set_increments: (10.0, 50.0),
+                            set_round_digits: 0,
+                            set_width_request: 160,
+                            #[watch]
+                            set_value: model.settings.sensitivity.into(),
+                            connect_value_changed[sender] => move |scale| {
+                                let percent = scale.value().round() as u32;
+                                sender.input(GesturesMsg::Sensitivity(percent));
+                            },
+                        },
+
+                        add_suffix = &gtk::Label {
+                            #[watch]
+                            set_label: &format!("{} %", model.settings.sensitivity),
+                            set_width_chars: 5,
+                            set_xalign: 1.0,
+                        },
                     },
 
-                    append = &adw::ActionRow {
-                        set_title: &t!("gestures_brightness_title"),
-                        set_subtitle: &t!("gestures_brightness_subtitle"),
-                    },
-
-                    append = &adw::ActionRow {
-                        set_title: &t!("gestures_media_title"),
-                        set_subtitle: &t!("gestures_media_subtitle"),
+                    append = &adw::SwitchRow {
+                        set_title: &t!("gestures_swap_title"),
+                        set_subtitle: &t!("gestures_swap_subtitle"),
+                        #[watch]
+                        set_sensitive: model.active,
+                        #[watch]
+                        set_active: model.settings.swap,
+                        connect_active_notify[sender] => move |s| {
+                            sender.input(GesturesMsg::Swap(s.is_active()));
+                        },
                     },
                 },
             },
@@ -120,29 +200,23 @@ impl Component for GesturesModel {
         _root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let active = AppConfig::load().active_profile().input_gestures_active;
+        let config = AppConfig::load();
+        let profile = config.active_profile();
         let model = GesturesModel {
-            active,
-            loop_tx: None,
-            brightnessctl_available: false,
-            playerctl_available: false,
+            active: profile.input_gestures_active,
+            settings: profile.gestures,
+            brightness_possible: is_gnome_desktop()
+                || is_kde_desktop()
+                || which_exists_blocking("brightnessctl"),
+            extension_missing: false,
         };
         let widgets = view_output!();
 
-        sender.command(|out, shutdown| {
-            shutdown
-                .register(async move {
-                    let (brightnessctl, playerctl) = tokio::join!(
-                        crate::services::commands::which_exists("brightnessctl"),
-                        crate::services::commands::which_exists("playerctl"),
-                    );
-                    out.emit(GesturesCommandOutput::DepsChecked {
-                        brightnessctl,
-                        playerctl,
-                    });
-                })
-                .drop_on_shutdown()
-        });
+        if is_gnome_desktop() {
+            sender.oneshot_command(async {
+                !matches!(gnome_extension::state().await, Ok(State::Ready))
+            });
+        }
 
         let bytes = glib::Bytes::from_static(GESTURE_IMG);
         if let Ok(texture) = gdk::Texture::from_bytes(&bytes) {
@@ -153,62 +227,32 @@ impl Component for GesturesModel {
     }
 
     fn update(&mut self, msg: GesturesMsg, _sender: ComponentSender<Self>, _root: &Self::Root) {
+        let before = (self.active, self.settings);
         match msg {
-            GesturesMsg::ToggleGestures(active) => {
-                if !self.deps_available() || active == self.active {
-                    return;
-                }
-                self.active = active;
-                AppConfig::update(|c| c.active_profile_mut().input_gestures_active = active);
-                self.sync_loop();
+            GesturesMsg::Toggle(active) => self.active = active,
+            GesturesMsg::Volume(on) => self.settings.volume = on,
+            GesturesMsg::Brightness(on) => self.settings.brightness = on,
+            GesturesMsg::Seek(on) => self.settings.seek = on,
+            GesturesMsg::PlayPause(on) => self.settings.play_pause = on,
+            GesturesMsg::Sensitivity(percent) => self.settings.sensitivity = percent,
+            GesturesMsg::Swap(on) => self.settings.swap = on,
+            GesturesMsg::LoadProfile(active, settings) => {
+                (self.active, self.settings) = (active, settings);
+                return;
             }
-            GesturesMsg::LoadProfile(active) => {
-                if active == self.active {
-                    return;
-                }
-                self.active = active;
-                self.sync_loop();
-            }
+        }
+        let now = (self.active, self.settings);
+        // Setting a widget to the value of the model also gets here.
+        if now != before {
+            AppConfig::update_now(|c| {
+                let profile = c.active_profile_mut();
+                (profile.input_gestures_active, profile.gestures) = now;
+            });
+            background::start(false);
         }
     }
 
-    fn update_cmd(
-        &mut self,
-        msg: GesturesCommandOutput,
-        _sender: ComponentSender<Self>,
-        _root: &Self::Root,
-    ) {
-        match msg {
-            GesturesCommandOutput::DepsChecked {
-                brightnessctl,
-                playerctl,
-            } => {
-                self.brightnessctl_available = brightnessctl;
-                self.playerctl_available = playerctl;
-                self.sync_loop();
-            }
-        }
+    fn update_cmd(&mut self, missing: bool, _sender: ComponentSender<Self>, _root: &Self::Root) {
+        self.extension_missing = missing;
     }
-}
-
-impl GesturesModel {
-    fn deps_available(&self) -> bool {
-        self.brightnessctl_available && self.playerctl_available
-    }
-
-    fn sync_loop(&mut self) {
-        if self.active && self.deps_available() {
-            if self.loop_tx.is_none() {
-                self.loop_tx = Some(start_gesture_loop());
-            }
-        } else {
-            self.loop_tx = None;
-        }
-    }
-}
-
-fn start_gesture_loop() -> watch::Sender<bool> {
-    let (tx, rx) = watch::channel(true);
-    tokio::spawn(edge_gestures::run_gesture_loop(rx));
-    tx
 }

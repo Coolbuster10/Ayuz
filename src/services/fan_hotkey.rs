@@ -16,9 +16,7 @@
 
 use evdev::{Device, EventSummary, KeyCode};
 use rust_i18n::t;
-use tokio::sync::watch;
 
-use crate::components::system::fan::FanMsg;
 use crate::services::evdev_runner::open_event_stream;
 
 /// Raw evdev keycodes the ASUS fan/profile key may emit, depending on model
@@ -59,9 +57,8 @@ fn find_hotkey_device() -> Option<Device> {
     keyboard_fallback
 }
 
-/// Watches the ASUS fan key and emits [`FanMsg::CycleFromHotkey`] on each press,
-/// gated by `enabled_rx` (mirrors the `power_profile_hotkey` config flag).
-pub async fn run(sender: relm4::Sender<FanMsg>, enabled_rx: watch::Receiver<bool>) {
+/// Watches the ASUS fan key and calls `on_press` on each press.
+pub async fn run(on_press: impl Fn()) {
     let device = match find_hotkey_device() {
         Some(d) => d,
         None => {
@@ -88,8 +85,8 @@ pub async fn run(sender: relm4::Sender<FanMsg>, enabled_rx: watch::Receiver<bool
         };
 
         if let EventSummary::Key(_, key, 1) = event.destructure() {
-            if FAN_KEYCODES.contains(&key.code()) && *enabled_rx.borrow() {
-                sender.emit(FanMsg::CycleFromHotkey);
+            if FAN_KEYCODES.contains(&key.code()) {
+                on_press();
             }
         }
     }

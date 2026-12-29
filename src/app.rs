@@ -14,11 +14,14 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see https://www.gnu.org/licenses/.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 use crate::components::audio::{SoundModesModel, SoundModesMsg, VolumeModel};
 use crate::components::display::ColorGamutModel;
+use crate::components::display::gnome_oled::{self, GnomeOled};
 use crate::components::display::OledCareModel;
 use crate::components::display::OledDimmingModel;
 use crate::components::display::TargetModeModel;
@@ -81,42 +84,17 @@ macro_rules! launch_component {
     };
 }
 
-#[derive(Clone, Copy)]
-enum AppPage {
-    Home,
-    Display,
-    Keyboard,
-    KeyboardLight,
-    Fans,
-    Aura,
-    Animatrix,
-    Touchpad,
-    Audio,
-    System,
-    Search,
-}
-
-impl AppPage {
-    fn as_str(self) -> &'static str {
-        match self {
-            AppPage::Home => "home",
-            AppPage::Display => "display",
-            AppPage::Keyboard => "keyboard",
-            AppPage::KeyboardLight => "keyboard_light",
-            AppPage::Fans => "fans",
-            AppPage::Aura => "aura",
-            AppPage::Animatrix => "animatrix",
-            AppPage::Touchpad => "touchpad",
-            AppPage::Audio => "audio",
-            AppPage::System => "system",
-            AppPage::Search => "search",
-        }
-    }
-}
+const HOME: &str = "home";
+const SEARCH: &str = "search";
 
 #[derive(Debug)]
 pub enum AppMsg {
+    /// Build this page now, it is about to be seen.
+    OpenPage(&'static str),
+    /// The search looks at all pages.
+    OpenAllPages,
     ShowWindow,
+    CloseWindow,
     QuitApp,
     Error(String),
     SetLanguage(String),
@@ -127,35 +105,105 @@ pub enum AppMsg {
     TriggerManualMigration,
     /// Ambient keyboard-backlight settings changed; rebuild the idle-timeout resume command.
     AmbientBacklightChanged,
+    /// asusd runs, so there may be Aura devices.
+    AuraPossible,
 }
 
 pub struct AppModel {
     start_hidden: bool,
     window: gtk4::glib::WeakRef<adw::ApplicationWindow>,
     toast_overlay: adw::ToastOverlay,
-    _tray: ksni::Handle<tray::AyuzTray>,
-    home: Controller<HomeModel>,
-    apu_mem: Controller<ApuMemModel>,
-    battery: Controller<BatteryModel>,
-    fan: Controller<FanModel>,
-    gpu: Controller<GpuModel>,
-    oled_dimming: Controller<OledDimmingModel>,
-    target_mode: Controller<TargetModeModel>,
-    oled_care: Controller<OledCareModel>,
-    color_gamut: Controller<ColorGamutModel>,
-    fans: Controller<FansModel>,
-    keyboard_light: Controller<KeyboardLightModel>,
-    aura: Controller<AuraPageModel>,
-    animatrix: Controller<AnimatrixModel>,
-    fn_key: Controller<FnKeyModel>,
-    gestures: Controller<GesturesModel>,
-    numberpad: Controller<NumberpadModel>,
-    touchpad: Controller<TouchpadModel>,
-    typing: Controller<TypingModel>,
+    /// Only while the window is closed and an older feature still needs this process.
+    tray: Option<ksni::Handle<tray::AyuzTray>>,
+    _home: Controller<HomeModel>,
+    pages: Pages,
+}
+
+/// The groups that the search can scroll to, of the pages that exist already.
+pub type WidgetMap = Rc<RefCell<HashMap<&'static str, gtk4::Widget>>>;
+
+/// The pages next to the home page. Each is built when it is first needed.
+struct Pages {
+    /// An empty place in the window for each page.
+    places: HashMap<&'static str, adw::Bin>,
+    rows: HashMap<&'static str, gtk4::ListBoxRow>,
+    widgets: WidgetMap,
+    display: Option<DisplayPage>,
+    keyboard: Option<KeyboardPage>,
+    keyboard_light: Option<Controller<KeyboardLightModel>>,
+    fans: Option<Controller<FansModel>>,
+    aura: Option<Controller<AuraPageModel>>,
+    animatrix: Option<Controller<AnimatrixModel>>,
+    touchpad: Option<TouchpadPage>,
+    audio: Option<AudioPage>,
+    system: Option<SystemPage>,
+}
+
+enum DisplayPage {
+    Gnome,
+    Other {
+        oled_dimming: Controller<OledDimmingModel>,
+        target_mode: Controller<TargetModeModel>,
+        oled_care: Controller<OledCareModel>,
+        color_gamut: Controller<ColorGamutModel>,
+    },
+}
+
+struct KeyboardPage {
     auto_backlight: Controller<AutoBacklightModel>,
     backlight_idle: Controller<BacklightIdleModel>,
+    fn_key: Controller<FnKeyModel>,
+}
+
+struct TouchpadPage {
+    touchpad: Controller<TouchpadModel>,
+    numberpad: Controller<NumberpadModel>,
+    gestures: Controller<GesturesModel>,
+    typing: Controller<TypingModel>,
+}
+
+struct AudioPage {
     sound_modes: Controller<SoundModesModel>,
-    volume_widget: Controller<VolumeModel>,
+    volume: Controller<VolumeModel>,
+}
+
+struct SystemPage {
+    battery: Controller<BatteryModel>,
+    _fan: Controller<FanModel>,
+    gpu: Controller<GpuModel>,
+    apu_mem: Controller<ApuMemModel>,
+}
+
+/// Whether this laptop and desktop can use a page at all. Cheap: it runs at every start.
+fn page_is_possible(page: &str) -> bool {
+    use crate::services::commands::{is_cosmic_desktop, is_gnome_desktop, is_kde_desktop};
+    match page {
+        "display" => is_kde_desktop() || is_cosmic_desktop() || is_gnome_desktop(),
+        "fans" => crate::services::fan_service::is_installed(),
+        "keyboard_light" => crate::services::lamp_array::is_present(),
+        "animatrix" => {
+            use crate::services::dbus_animatrix::{AnimatrixHardwareType, detect_animatrix_hardware};
+            detect_animatrix_hardware() != AnimatrixHardwareType::Unsupported
+        }
+        // Follows when asusd has answered, see [`AppMsg::AuraPossible`].
+        "aura" => false,
+        _ => true,
+    }
+}
+
+/// Pages with something that works from the start, not only when they are seen.
+fn pages_at_start() -> Vec<&'static str> {
+    let config = crate::services::config::AppConfig::load();
+    let profile = config.active_profile();
+    let mut pages = Vec::new();
+    if profile.oled_dc_dimming < 100 && crate::services::commands::is_kde_desktop() {
+        pages.push("display");
+    }
+    if crate::services::background::window_has_to_stay() {
+        // The backlight, the hotkey with its fan profile, and the NumberPad.
+        pages.extend(["keyboard", "touchpad", "system"]);
+    }
+    pages
 }
 
 impl AppModel {
@@ -165,73 +213,290 @@ impl AppModel {
     /// component to overwrite its in-memory state with the values from
     /// `profile`. Grouped per page so the call sites stay readable. The power
     /// profile is left out on purpose: only a click on it may change it.
-    fn distribute_profile(&self, p: &crate::services::config::Profile) {
-        // Display
-        self.oled_dimming.sender().emit(OledDimmingMsg::LoadProfile(p.oled_dc_dimming));
-        self.target_mode.sender().emit(TargetModeMsg::LoadProfile(p.target_mode_active));
-        self.color_gamut.sender().emit(ColorGamutMsg::LoadProfile(p.color_profile_index));
-        self.oled_care.sender().emit(OledCareMsg::LoadProfile {
-            pixel_refresh: p.oled_care_pixel_refresh,
-            panel_autohide: p.oled_care_panel_autohide,
-            transparency: p.oled_care_transparency,
-        });
+    fn distribute_profile(&mut self, p: &crate::services::config::Profile, sender: &ComponentSender<Self>) {
+        // Most settings are applied by the component on their page.
+        self.open_all_pages(sender);
+        let pages = &self.pages;
+        match &pages.display {
+            Some(DisplayPage::Other { oled_dimming, target_mode, oled_care, color_gamut }) => {
+                oled_dimming.sender().emit(OledDimmingMsg::LoadProfile(p.oled_dc_dimming));
+                target_mode.sender().emit(TargetModeMsg::LoadProfile(p.target_mode_active));
+                color_gamut.sender().emit(ColorGamutMsg::LoadProfile(p.color_profile_index));
+                oled_care.sender().emit(OledCareMsg::LoadProfile {
+                    pixel_refresh: p.oled_care_pixel_refresh,
+                    panel_autohide: p.oled_care_panel_autohide,
+                    transparency: p.oled_care_transparency,
+                });
+            }
+            Some(DisplayPage::Gnome) => gnome_oled::load_profile(p),
+            None => {}
+        }
 
-        // Audio
-        self.sound_modes.sender().emit(SoundModesMsg::LoadProfile(p.audio_profile));
-        self.volume_widget.sender().emit(VolumeMsg::LoadProfile(p.volume));
+        if let Some(audio) = &pages.audio {
+            audio.sound_modes.sender().emit(SoundModesMsg::LoadProfile(p.audio_profile));
+            audio.volume.sender().emit(VolumeMsg::LoadProfile(p.volume));
+        }
 
-        // Keyboard & input
-        self.auto_backlight.sender().emit(AutoBacklightMsg::LoadProfile {
-            brighten: p.kbd_brighten_active,
-            dim: p.kbd_dim_active,
-            brighten_threshold: p.kbd_brighten_threshold,
-            dim_threshold: p.kbd_dim_threshold,
-        });
-        self.backlight_idle.sender().emit(BacklightIdleMsg::LoadProfile {
-            mode: p.kbd_timeout_mode,
-            ac_index: p.kbd_timeout_battery_ac_index,
-            battery_index: p.kbd_timeout_battery_only_index,
-        });
-        self.keyboard_light.sender().emit(KeyboardLightMsg::LoadProfile(p.keyboard_light));
-        self.aura.sender().emit(AuraPageMsg::LoadProfile {
-            mode: p.aura_mode,
-            zone: p.aura_zone,
-            brightness: p.aura_brightness,
-            colour_r: p.aura_colour_r,
-            colour_g: p.aura_colour_g,
-            colour_b: p.aura_colour_b,
-            colour2_r: p.aura_colour2_r,
-            colour2_g: p.aura_colour2_g,
-            colour2_b: p.aura_colour2_b,
-            speed: p.aura_speed.clone(),
-            direction: p.aura_direction.clone(),
-        });
-        self.animatrix.sender().emit(AnimatrixMsg::LoadProfile {
-            enable_display: p.animatrix_enable_display,
-            brightness: p.animatrix_brightness,
-            builtins_enabled: p.animatrix_builtins_enabled,
-            boot_anim: p.animatrix_boot_anim.clone(),
-            awake_anim: p.animatrix_awake_anim.clone(),
-            sleep_anim: p.animatrix_sleep_anim.clone(),
-            shutdown_anim: p.animatrix_shutdown_anim.clone(),
-            off_unplugged: p.animatrix_off_when_unplugged,
-            off_suspended: p.animatrix_off_when_suspended,
-            off_lid_closed: p.animatrix_off_when_lid_closed,
-        });
-        self.touchpad.sender().emit(TouchpadMsg::LoadProfile(p.touchpad_active));
-        self.gestures.sender().emit(GesturesMsg::LoadProfile(p.input_gestures_active));
-        self.numberpad.sender().emit(NumberpadMsg::LoadProfile(p.numberpad_active));
-        self.typing.sender().emit(TypingMsg::LoadProfile {
-            disable_gestures: p.typing_disable_gestures,
-            disable_touchpad: p.typing_disable_touchpad,
-            delay_ms: p.typing_reactivation_delay_ms,
-        });
-        self.fn_key.sender().emit(FnKeyMsg::LoadProfile(p.input_fn_key_locked));
+        if let Some(keyboard) = &pages.keyboard {
+            keyboard.auto_backlight.sender().emit(AutoBacklightMsg::LoadProfile {
+                brighten: p.kbd_brighten_active,
+                dim: p.kbd_dim_active,
+                brighten_threshold: p.kbd_brighten_threshold,
+                dim_threshold: p.kbd_dim_threshold,
+            });
+            keyboard.backlight_idle.sender().emit(BacklightIdleMsg::LoadProfile {
+                mode: p.kbd_timeout_mode,
+                ac_index: p.kbd_timeout_battery_ac_index,
+                battery_index: p.kbd_timeout_battery_only_index,
+            });
+            keyboard.fn_key.sender().emit(FnKeyMsg::LoadProfile(p.input_fn_key_locked));
+        }
+        if let Some(keyboard_light) = &pages.keyboard_light {
+            keyboard_light.sender().emit(KeyboardLightMsg::LoadProfile(p.keyboard_light));
+        }
+        if let Some(aura) = &pages.aura {
+            aura.sender().emit(AuraPageMsg::LoadProfile {
+                mode: p.aura_mode,
+                zone: p.aura_zone,
+                brightness: p.aura_brightness,
+                colour_r: p.aura_colour_r,
+                colour_g: p.aura_colour_g,
+                colour_b: p.aura_colour_b,
+                colour2_r: p.aura_colour2_r,
+                colour2_g: p.aura_colour2_g,
+                colour2_b: p.aura_colour2_b,
+                speed: p.aura_speed.clone(),
+                direction: p.aura_direction.clone(),
+            });
+        }
+        if let Some(animatrix) = &pages.animatrix {
+            animatrix.sender().emit(AnimatrixMsg::LoadProfile {
+                enable_display: p.animatrix_enable_display,
+                brightness: p.animatrix_brightness,
+                builtins_enabled: p.animatrix_builtins_enabled,
+                boot_anim: p.animatrix_boot_anim.clone(),
+                awake_anim: p.animatrix_awake_anim.clone(),
+                sleep_anim: p.animatrix_sleep_anim.clone(),
+                shutdown_anim: p.animatrix_shutdown_anim.clone(),
+                off_unplugged: p.animatrix_off_when_unplugged,
+                off_suspended: p.animatrix_off_when_suspended,
+                off_lid_closed: p.animatrix_off_when_lid_closed,
+            });
+        }
+        if let Some(touchpad) = &pages.touchpad {
+            touchpad.touchpad.sender().emit(TouchpadMsg::LoadProfile(p.touchpad_active));
+            touchpad.gestures.sender().emit(GesturesMsg::LoadProfile(p.input_gestures_active, p.gestures));
+            touchpad.numberpad.sender().emit(NumberpadMsg::LoadProfile(p.numberpad_active));
+            touchpad.typing.sender().emit(TypingMsg::LoadProfile {
+                disable_gestures: p.typing_disable_gestures,
+                disable_touchpad: p.typing_disable_touchpad,
+                delay_ms: p.typing_reactivation_delay_ms,
+            });
+        }
 
-        // System
-        self.battery.sender().emit(BatteryMsg::LoadProfile(p.battery_deep_sleep_active));
-        self.gpu.sender().emit(GpuMsg::LoadProfile(p.gpu_mode));
-        self.apu_mem.sender().emit(ApuMemMsg::LoadProfile(p.apu_mem));
+        if let Some(system) = &pages.system {
+            system.battery.sender().emit(BatteryMsg::LoadProfile(p.battery_deep_sleep_active));
+            system.gpu.sender().emit(GpuMsg::LoadProfile(p.gpu_mode));
+            system.apu_mem.sender().emit(ApuMemMsg::LoadProfile(p.apu_mem));
+        }
+    }
+
+    fn open_all_pages(&mut self, sender: &ComponentSender<Self>) {
+        for (_, _, page) in crate::search::NAV_ITEMS {
+            if self.pages.rows.get(page).is_some_and(|row| row.get_visible()) {
+                self.open_page(page, sender);
+            }
+        }
+    }
+
+    /// Builds a page if this has not happened yet.
+    fn open_page(&mut self, page: &str, sender: &ComponentSender<Self>) {
+        let pages = &mut self.pages;
+        let Some(place) = pages.places.get(page) else { return };
+        if place.child().is_some() {
+            return;
+        }
+        let content = adw::PreferencesPage::new();
+        let mut widgets = pages.widgets.borrow_mut();
+        let mut add = |name: &'static str, group: &adw::PreferencesGroup| {
+            content.add(group);
+            widgets.insert(name, group.clone().upcast());
+        };
+        match page {
+            "display" if crate::services::commands::is_gnome_desktop() => {
+                let gnome = GnomeOled::new({
+                    let sender = sender.input_sender().clone();
+                    move |error| sender.emit(AppMsg::Error(error))
+                });
+                let names = ["gnome_setup", "oled_dimming", "target_mode", "oled_care"];
+                for (name, group) in names.into_iter().zip(gnome.groups()) {
+                    add(name, group);
+                }
+                pages.display = Some(DisplayPage::Gnome);
+            }
+            "display" => {
+                let oled_dimming = launch_component!(OledDimmingModel, sender);
+                let target_mode = launch_component!(TargetModeModel, sender);
+                let oled_care = launch_component!(OledCareModel, sender);
+                let color_gamut = launch_component!(ColorGamutModel, sender);
+                add("oled_dimming", oled_dimming.widget());
+                add("target_mode", target_mode.widget());
+                add("oled_care", oled_care.widget());
+                add("color_gamut", color_gamut.widget());
+                pages.display = Some(DisplayPage::Other { oled_dimming, target_mode, oled_care, color_gamut });
+            }
+            "fans" => {
+                let fans = launch_component!(FansModel, sender);
+                add("fans", fans.widget());
+                pages.fans = Some(fans);
+            }
+            "keyboard_light" => {
+                let keyboard_light = launch_component!(KeyboardLightModel, sender);
+                add("keyboard_light", keyboard_light.widget());
+                pages.keyboard_light = Some(keyboard_light);
+            }
+            "aura" => {
+                let aura = launch_component!(AuraPageModel, sender);
+                let widget = aura.widget();
+                widgets.insert("aura", widget.clone().upcast());
+                if let Some(row) = pages.rows.get(page) {
+                    show_with(row, widget.upcast_ref());
+                }
+                // Aura page hosts a Box of dynamic per-device PreferencesGroups
+                // (built by AuraPageModel). PreferencesPage can't host non-PreferencesGroup
+                // children directly, so we replicate its clamping/scrolling layout manually.
+                let inner = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .spacing(24)
+                    .margin_top(24)
+                    .margin_bottom(24)
+                    .margin_start(12)
+                    .margin_end(12)
+                    .build();
+                inner.append(widget);
+                let clamp = adw::Clamp::builder()
+                    .maximum_size(600)
+                    .tightening_threshold(400)
+                    .child(&inner)
+                    .build();
+                let scrolled = gtk4::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk4::PolicyType::Never)
+                    .vexpand(true)
+                    .child(&clamp)
+                    .build();
+                place.set_child(Some(&scrolled));
+                pages.aura = Some(aura);
+                return;
+            }
+            "animatrix" => {
+                let animatrix = launch_component!(AnimatrixModel, sender);
+                add("animatrix", animatrix.widget());
+                pages.animatrix = Some(animatrix);
+            }
+            "keyboard" => {
+                let auto_backlight = AutoBacklightModel::builder()
+                    .launch(())
+                    .forward(sender.input_sender(), |msg| match msg {
+                        AutoBacklightOutput::Error(e) => AppMsg::Error(e),
+                        AutoBacklightOutput::AmbientChanged => AppMsg::AmbientBacklightChanged,
+                    });
+                let backlight_idle = launch_component!(BacklightIdleModel, sender);
+                let fn_key = launch_component!(FnKeyModel, sender);
+                add("auto_backlight", auto_backlight.widget());
+                add("backlight_idle", backlight_idle.widget());
+                add("fn_key", fn_key.widget());
+                add("asus_key_hint", &build_asus_key_hint_group(sender));
+                pages.keyboard = Some(KeyboardPage { auto_backlight, backlight_idle, fn_key });
+            }
+            "touchpad" => {
+                let touchpad = launch_component!(TouchpadModel, sender);
+                let numberpad = launch_component!(NumberpadModel, sender);
+                let gestures = launch_component!(GesturesModel, sender);
+                let typing = launch_component!(TypingModel, sender);
+                add("touchpad", touchpad.widget());
+                add("numberpad", numberpad.widget());
+                add("gestures", gestures.widget());
+                add("typing", typing.widget());
+                tokio::spawn(listen_for_numberpad_toggle(numberpad.sender().clone()));
+                pages.touchpad = Some(TouchpadPage { touchpad, numberpad, gestures, typing });
+            }
+            "audio" => {
+                let volume = launch_component!(VolumeModel, sender);
+                let sound_modes = launch_component!(SoundModesModel, sender);
+                add("volume", volume.widget());
+                add("sound_modes", sound_modes.widget());
+                pages.audio = Some(AudioPage { sound_modes, volume });
+            }
+            "system" => {
+                let battery = launch_component!(BatteryModel, sender);
+                let fan = launch_component!(FanModel, sender);
+                let gpu = launch_component!(GpuModel, sender);
+                let apu_mem = launch_component!(ApuMemModel, sender);
+                add("battery", battery.widget());
+                add("fan", fan.widget());
+                add("gpu", gpu.widget());
+                add("apu_mem", apu_mem.widget());
+                add("lang", &build_language_and_autostart_group(sender));
+                if crate::services::migration::legacy_dir_exists() {
+                    add("legacy_migration", &build_legacy_migration_group(sender));
+                }
+                let press = fan.sender().clone();
+                tokio::spawn(crate::services::fan_hotkey::run(move || {
+                    if crate::services::config::AppConfig::load().power_profile_hotkey {
+                        press.emit(crate::components::system::fan::FanMsg::CycleFromHotkey);
+                    }
+                }));
+                pages.system = Some(SystemPage { battery, _fan: fan, gpu, apu_mem });
+            }
+            _ => return,
+        }
+        place.set_child(Some(&content));
+    }
+}
+
+/// Socket listener for `ayuz --toggle-numberpad`. The CLI short-circuit in
+/// main.rs connects and writes one byte; each byte received here flips the
+/// NumberPad Active/Idle state at runtime without re-launching the GUI.
+async fn listen_for_numberpad_toggle(numberpad: relm4::Sender<NumberpadMsg>) {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::UnixListener;
+    let Some(addr) = abstract_socket_addr(crate::NUMBERPAD_SOCKET) else {
+        return;
+    };
+    let listener = match std::os::unix::net::UnixListener::bind_addr(&addr)
+        .and_then(|s| {
+            s.set_nonblocking(true)?;
+            Ok(s)
+        })
+        .and_then(UnixListener::from_std)
+    {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("NumberPad IPC: failed to bind socket: {}", e);
+            return;
+        }
+    };
+    loop {
+        match listener.accept().await {
+            Ok((mut stream, _)) => {
+                let numberpad = numberpad.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1];
+                    let read = tokio::time::timeout(
+                        std::time::Duration::from_secs(1),
+                        stream.read_exact(&mut buf),
+                    )
+                    .await;
+                    if matches!(read, Ok(Ok(_))) {
+                        numberpad.emit(NumberpadMsg::ToggleActive);
+                    }
+                });
+            }
+            Err(e) => {
+                tracing::warn!("NumberPad IPC: accept failed: {}", e);
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
     }
 }
 
@@ -261,6 +526,26 @@ impl SimpleComponent for AppModel {
 
     fn update(&mut self, message: AppMsg, sender: ComponentSender<Self>) {
         match message {
+            AppMsg::OpenPage(page) => self.open_page(page, &sender),
+            AppMsg::OpenAllPages => self.open_all_pages(&sender),
+            AppMsg::AuraPossible => self.open_page("aura", &sender),
+            AppMsg::CloseWindow => {
+                if !crate::services::background::window_has_to_stay() {
+                    // Ends this process. Gestures and light go on in the background program.
+                    relm4::main_application().quit();
+                    return;
+                }
+                if self.tray.is_none() {
+                    let service = ksni::TrayService::new(tray::AyuzTray {
+                        app_sender: sender.input_sender().clone(),
+                    });
+                    self.tray = Some(service.handle());
+                    service.spawn();
+                }
+                if let Some(window) = self.window.upgrade() {
+                    window.set_visible(false);
+                }
+            }
             AppMsg::ShowWindow => {
                 if let Some(window) = self.window.upgrade() {
                     window.set_visible(true);
@@ -289,9 +574,11 @@ impl SimpleComponent for AppModel {
                 crate::autostart::set_enabled(state);
             }
             AppMsg::ActivateProfile(id) => {
-                crate::services::config::AppConfig::update(|c| c.active_profile_id = id.clone());
+                // The background program reads the file and takes its part from there.
+                crate::services::config::AppConfig::update_now(|c| c.active_profile_id = id.clone());
                 let config = crate::services::config::AppConfig::load();
-                self.distribute_profile(config.active_profile());
+                self.distribute_profile(config.active_profile(), &sender);
+                crate::services::background::start(true);
             }
             AppMsg::LegacyMigrationAccepted => {
                 match crate::services::migration::perform_migration() {
@@ -311,7 +598,9 @@ impl SimpleComponent for AppModel {
                 });
             }
             AppMsg::AmbientBacklightChanged => {
-                self.backlight_idle.sender().emit(BacklightIdleMsg::AmbientChanged);
+                if let Some(keyboard) = &self.pages.keyboard {
+                    keyboard.backlight_idle.sender().emit(BacklightIdleMsg::AmbientChanged);
+                }
             }
             AppMsg::TriggerManualMigration => {
                 if !crate::services::migration::legacy_dir_exists() {
@@ -352,293 +641,30 @@ impl SimpleComponent for AppModel {
                 HomeOutput::Error(e) => AppMsg::Error(e),
                 HomeOutput::ActivateProfile(id) => AppMsg::ActivateProfile(id),
             });
-        let apu_mem = launch_component!(ApuMemModel, sender);
-        let battery = launch_component!(BatteryModel, sender);
-        let fan = launch_component!(FanModel, sender);
-        let gpu = launch_component!(GpuModel, sender);
-        let oled_dimming = launch_component!(OledDimmingModel, sender);
-        let target_mode = launch_component!(TargetModeModel, sender);
-        let oled_care = launch_component!(OledCareModel, sender);
-        let color_gamut = launch_component!(ColorGamutModel, sender);
-        let fans = launch_component!(FansModel, sender);
-        let keyboard_light = launch_component!(KeyboardLightModel, sender);
-        let aura = launch_component!(AuraPageModel, sender);
-        let animatrix = launch_component!(AnimatrixModel, sender);
-        let fn_key = launch_component!(FnKeyModel, sender);
-        let gestures = launch_component!(GesturesModel, sender);
-        let numberpad = launch_component!(NumberpadModel, sender);
-        let touchpad = launch_component!(TouchpadModel, sender);
-        let typing = launch_component!(TypingModel, sender);
-        let auto_backlight = AutoBacklightModel::builder()
-            .launch(())
-            .forward(sender.input_sender(), |msg| match msg {
-                AutoBacklightOutput::Error(e) => AppMsg::Error(e),
-                AutoBacklightOutput::AmbientChanged => AppMsg::AmbientBacklightChanged,
-            });
-        let backlight_idle = launch_component!(BacklightIdleModel, sender);
-        let sound_modes = launch_component!(SoundModesModel, sender);
-        let volume_widget = launch_component!(VolumeModel, sender);
-
-        let tray_svc = ksni::TrayService::new(tray::AyuzTray {
-            app_sender: sender.input_sender().clone(),
-        });
-        let tray_handle = tray_svc.handle();
-        tray_svc.spawn();
-
-        let fan_sender = fan.sender().clone();
-        let initial_fan_hotkey_enabled =
-            crate::services::config::AppConfig::load().power_profile_hotkey;
-        let (fan_hotkey_tx, fan_hotkey_rx) =
-            tokio::sync::watch::channel(initial_fan_hotkey_enabled);
-        tokio::spawn(crate::services::fan_hotkey::run(fan_sender, fan_hotkey_rx));
-
-        // Abstract Unix socket listener for `ayuz --toggle-numberpad`. The
-        // CLI short-circuit in main.rs connects to "\0ayuz-numberpad" and
-        // writes one byte; each byte received here flips the NumberPad
-        // Active/Idle state at runtime without re-launching the GUI.
-        let numberpad_sender = numberpad.sender().clone();
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            use tokio::net::UnixListener;
-            let addr = match abstract_socket_addr(crate::NUMBERPAD_SOCKET) {
-                Some(a) => a,
-                None => return,
-            };
-            let listener = match std::os::unix::net::UnixListener::bind_addr(&addr)
-                .and_then(|s| { s.set_nonblocking(true)?; Ok(s) })
-                .and_then(UnixListener::from_std)
-            {
-                Ok(l) => l,
-                Err(e) => {
-                    tracing::warn!("NumberPad IPC: failed to bind socket: {}", e);
-                    return;
-                }
-            };
-            loop {
-                match listener.accept().await {
-                    Ok((mut stream, _)) => {
-                        let np_sender = numberpad_sender.clone();
-                        tokio::spawn(async move {
-                            let mut buf = [0u8; 1];
-                            let read = tokio::time::timeout(
-                                std::time::Duration::from_secs(1),
-                                stream.read_exact(&mut buf),
-                            )
-                            .await;
-                            if matches!(read, Ok(Ok(_))) {
-                                np_sender.emit(NumberpadMsg::ToggleActive);
-                            }
-                        });
-                    }
-                    Err(e) => {
-                        tracing::warn!("NumberPad IPC: accept failed: {}", e);
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    }
-                }
-            }
-        });
-
-        let toast_overlay = adw::ToastOverlay::new();
-
-        let model = AppModel {
-            start_hidden: init,
-            window: root.downgrade(),
-            toast_overlay,
-            _tray: tray_handle,
-            home,
-            apu_mem,
-            battery,
-            fan,
-            gpu,
-            oled_dimming,
-            target_mode,
-            oled_care,
-            color_gamut,
-            fans,
-            keyboard_light,
-            aura,
-            animatrix,
-            fn_key,
-            gestures,
-            numberpad,
-            touchpad,
-            typing,
-            auto_backlight,
-            backlight_idle,
-            sound_modes,
-            volume_widget,
-        };
-
-        let home_widget = model.home.widget();
-        let apu_mem_widget = model.apu_mem.widget();
-        let battery_widget = model.battery.widget();
-        let fan_widget = model.fan.widget();
-        let gpu_widget = model.gpu.widget();
-        let oled_dimming_widget = model.oled_dimming.widget();
-        let target_mode_widget = model.target_mode.widget();
-        let oled_care_widget = model.oled_care.widget();
-        let color_gamut_widget = model.color_gamut.widget();
-        let fans_widget = model.fans.widget();
-        let keyboard_light_widget = model.keyboard_light.widget();
-        let aura_widget = model.aura.widget();
-        let animatrix_widget = model.animatrix.widget();
-        let fn_key_widget = model.fn_key.widget();
-        let gestures_widget = model.gestures.widget();
-        let numberpad_widget = model.numberpad.widget();
-        let touchpad_widget = model.touchpad.widget();
-        let typing_widget = model.typing.widget();
-        let auto_backlight_widget = model.auto_backlight.widget();
-        let backlight_idle_widget = model.backlight_idle.widget();
-        let sound_modes_widget = model.sound_modes.widget();
-        let volume_widget = model.volume_widget.widget();
-
-        // Content pages
-
-        let display_page = adw::PreferencesPage::new();
-        display_page.add(oled_dimming_widget);
-        display_page.add(target_mode_widget);
-        display_page.add(oled_care_widget);
-        display_page.add(color_gamut_widget);
-
-        let fans_page = adw::PreferencesPage::new();
-        fans_page.add(fans_widget);
-
-        let keyboard_light_page = adw::PreferencesPage::new();
-        keyboard_light_page.add(keyboard_light_widget);
-
-        // Aura page hosts a Box of dynamic per-device PreferencesGroups
-        // (built by AuraPageModel). PreferencesPage can't host non-PreferencesGroup
-        // children directly, so we replicate its clamping/scrolling layout manually.
-        let aura_inner = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(24)
-            .margin_top(24)
-            .margin_bottom(24)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        aura_inner.append(aura_widget);
-        let aura_clamp = adw::Clamp::builder()
-            .maximum_size(600)
-            .tightening_threshold(400)
-            .child(&aura_inner)
-            .build();
-        let aura_page = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .vexpand(true)
-            .child(&aura_clamp)
-            .build();
-
-        let animatrix_page = adw::PreferencesPage::new();
-        animatrix_page.add(animatrix_widget);
-
-        let keyboard_page = adw::PreferencesPage::new();
-        keyboard_page.add(auto_backlight_widget);
-        keyboard_page.add(backlight_idle_widget);
-        keyboard_page.add(fn_key_widget);
-
-        let asus_key_hint_group = build_asus_key_hint_group(fan_hotkey_tx);
-        keyboard_page.add(&asus_key_hint_group);
-
-        let touchpad_page = adw::PreferencesPage::new();
-        touchpad_page.add(touchpad_widget);
-        touchpad_page.add(numberpad_widget);
-        touchpad_page.add(gestures_widget);
-        touchpad_page.add(typing_widget);
-
-        let audio_page = adw::PreferencesPage::new();
-        audio_page.add(volume_widget);
-        audio_page.add(sound_modes_widget);
-
-        let system_page = adw::PreferencesPage::new();
-        system_page.add(battery_widget);
-        system_page.add(fan_widget);
-        system_page.add(gpu_widget);
-        system_page.add(apu_mem_widget);
-
-        let lang_group = build_language_and_autostart_group(&sender);
-        system_page.add(&lang_group);
-
-        if crate::services::migration::legacy_dir_exists() {
-            system_page.add(&build_legacy_migration_group(&sender));
-        }
-
-        // Widget map for scroll-to-widget
-
-        let widget_map = std::collections::HashMap::from([
-            ("home_info", home_widget.clone().upcast::<gtk4::Widget>()),
-            (
-                "oled_dimming",
-                oled_dimming_widget.clone().upcast::<gtk4::Widget>(),
-            ),
-            (
-                "target_mode",
-                target_mode_widget.clone().upcast::<gtk4::Widget>(),
-            ),
-            (
-                "oled_care",
-                oled_care_widget.clone().upcast::<gtk4::Widget>(),
-            ),
-            (
-                "color_gamut",
-                color_gamut_widget.clone().upcast::<gtk4::Widget>(),
-            ),
-            ("fans", fans_widget.clone().upcast::<gtk4::Widget>()),
-            (
-                "keyboard_light",
-                keyboard_light_widget.clone().upcast::<gtk4::Widget>(),
-            ),
-            ("aura", aura_widget.clone().upcast::<gtk4::Widget>()),
-            ("animatrix", animatrix_widget.clone().upcast::<gtk4::Widget>()),
-            (
-                "auto_backlight",
-                auto_backlight_widget.clone().upcast::<gtk4::Widget>(),
-            ),
-            (
-                "backlight_idle",
-                backlight_idle_widget.clone().upcast::<gtk4::Widget>(),
-            ),
-            ("fn_key", fn_key_widget.clone().upcast::<gtk4::Widget>()),
-            ("gestures", gestures_widget.clone().upcast::<gtk4::Widget>()),
-            ("numberpad", numberpad_widget.clone().upcast::<gtk4::Widget>()),
-            ("touchpad", touchpad_widget.clone().upcast::<gtk4::Widget>()),
-            ("typing", typing_widget.clone().upcast::<gtk4::Widget>()),
-            ("volume", volume_widget.clone().upcast::<gtk4::Widget>()),
-            (
-                "sound_modes",
-                sound_modes_widget.clone().upcast::<gtk4::Widget>(),
-            ),
-            ("apu_mem", apu_mem_widget.clone().upcast::<gtk4::Widget>()),
-            ("battery", battery_widget.clone().upcast::<gtk4::Widget>()),
-            ("fan", fan_widget.clone().upcast::<gtk4::Widget>()),
-            (
-                "asus_key_hint",
-                asus_key_hint_group.clone().upcast::<gtk4::Widget>(),
-            ),
-            ("gpu", gpu_widget.clone().upcast::<gtk4::Widget>()),
-            ("lang", lang_group.clone().upcast::<gtk4::Widget>()),
-        ]);
+        let widget_map: WidgetMap = Rc::new(RefCell::new(HashMap::from([(
+            "home_info",
+            home.widget().clone().upcast::<gtk4::Widget>(),
+        )])));
 
         // ViewStack for the content area
 
         let home_scroll = gtk4::ScrolledWindow::new();
-        home_scroll.set_child(Some(home_widget));
+        home_scroll.set_child(Some(home.widget()));
         home_scroll.set_vexpand(true);
 
         let content_stack = adw::ViewStack::new();
         content_stack.set_transition_duration(250);
         content_stack.set_enable_transitions(true);
-        content_stack.add_named(&home_scroll, Some(AppPage::Home.as_str()));
-        content_stack.add_named(&display_page, Some(AppPage::Display.as_str()));
-        content_stack.add_named(&keyboard_page, Some(AppPage::Keyboard.as_str()));
-        content_stack.add_named(&fans_page, Some(AppPage::Fans.as_str()));
-        content_stack.add_named(&keyboard_light_page, Some(AppPage::KeyboardLight.as_str()));
-        content_stack.add_named(&aura_page, Some(AppPage::Aura.as_str()));
-        content_stack.add_named(&animatrix_page, Some(AppPage::Animatrix.as_str()));
-        content_stack.add_named(&touchpad_page, Some(AppPage::Touchpad.as_str()));
-        content_stack.add_named(&audio_page, Some(AppPage::Audio.as_str()));
-        content_stack.add_named(&system_page, Some(AppPage::System.as_str()));
-        content_stack.set_visible_child_name(AppPage::Home.as_str());
+        content_stack.add_named(&home_scroll, Some(HOME));
+        let mut places = HashMap::new();
+        for (_, _, page) in crate::search::NAV_ITEMS {
+            if page != HOME {
+                let place = adw::Bin::new();
+                content_stack.add_named(&place, Some(page));
+                places.insert(page, place);
+            }
+        }
+        content_stack.set_visible_child_name(HOME);
 
         let content_header = adw::HeaderBar::new();
         let content_toolbar = adw::ToolbarView::new();
@@ -667,25 +693,7 @@ impl SimpleComponent for AppModel {
             }
         });
 
-        // A page is offered as long as this laptop can use one of its groups. Each
-        // component decides that for itself and hides its group otherwise.
-        let page_groups = |page: &str| -> Vec<gtk4::Widget> {
-            match page {
-                "display" => vec![
-                    oled_dimming_widget.clone().upcast(),
-                    target_mode_widget.clone().upcast(),
-                    oled_care_widget.clone().upcast(),
-                    color_gamut_widget.clone().upcast(),
-                ],
-                "fans" => vec![fans_widget.clone().upcast()],
-                "keyboard_light" => vec![keyboard_light_widget.clone().upcast()],
-                "aura" => vec![aura_widget.clone().upcast()],
-                "animatrix" => vec![animatrix_widget.clone().upcast()],
-                // These always have a group that works on every laptop.
-                _ => Vec::new(),
-            }
-        };
-
+        let mut rows = HashMap::new();
         for (icon_name, title_key, page_name) in sorted_nav.iter() {
             let row = gtk4::ListBoxRow::new();
             let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
@@ -700,17 +708,20 @@ impl SimpleComponent for AppModel {
             hbox.append(&icon);
             hbox.append(&label);
             row.set_child(Some(&hbox));
-            show_with_any_of(&row, page_groups(page_name));
+            row.set_visible(page_is_possible(page_name));
             sidebar_list.append(&row);
+            rows.insert(*page_name, row);
         }
 
         let stack_c = content_stack.clone();
         let nav_page_c = content_nav_page.clone();
         let sorted_nav_c = sorted_nav.clone();
+        let open = sender.input_sender().clone();
         sidebar_list.connect_row_selected(move |_, row| {
             if let Some(row) = row {
                 let idx = row.index() as usize;
                 if let Some(&(_, title_key, page_name)) = sorted_nav_c.get(idx) {
+                    open.emit(AppMsg::OpenPage(page_name));
                     stack_c.set_visible_child_name(page_name);
                     nav_page_c.set_title(&t!(title_key));
                 }
@@ -728,9 +739,13 @@ impl SimpleComponent for AppModel {
             &content_stack,
             &content_nav_page,
             &sidebar_list,
-            widget_map,
+            widget_map.clone(),
+            {
+                let open = sender.input_sender().clone();
+                move || open.emit(AppMsg::OpenAllPages)
+            },
         );
-        content_stack.add_named(&search_widgets.scroll, Some(AppPage::Search.as_str()));
+        content_stack.add_named(&search_widgets.scroll, Some(SEARCH));
 
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.pack_end(&search_widgets.toggle);
@@ -794,11 +809,53 @@ impl SimpleComponent for AppModel {
 
         let sidebar_nav_page = adw::NavigationPage::new(&sidebar_toolbar, &t!("app_title"));
 
+        let mut model = AppModel {
+            start_hidden: init,
+            window: root.downgrade(),
+            toast_overlay: adw::ToastOverlay::new(),
+            tray: None,
+            _home: home,
+            pages: Pages {
+                places,
+                rows,
+                widgets: widget_map,
+                display: None,
+                keyboard: None,
+                keyboard_light: None,
+                fans: None,
+                aura: None,
+                animatrix: None,
+                touchpad: None,
+                audio: None,
+                system: None,
+            },
+        };
+        for page in pages_at_start() {
+            model.open_page(page, &sender);
+        }
+        if init {
+            // Started at login only for the older features: there has to be a way in.
+            sender.input(AppMsg::CloseWindow);
+        }
+        {
+            let sender = sender.input_sender().clone();
+            tokio::spawn(async move {
+                if crate::services::dbus::is_asusd_running().await {
+                    sender.emit(AppMsg::AuraPossible);
+                }
+            });
+        }
+        crate::services::background::start(false);
+
         // Build widget tree
 
         let widgets = view_output!();
 
-        root.set_hide_on_close(true);
+        let close = sender.input_sender().clone();
+        root.connect_close_request(move |_| {
+            close.emit(AppMsg::CloseWindow);
+            gtk4::glib::Propagation::Stop
+        });
 
         // Logout and Ctrl+C quit like the tray does, so that components can clean up.
         for signal in [libc::SIGINT, libc::SIGTERM] {
@@ -852,21 +909,9 @@ impl SimpleComponent for AppModel {
 // inside it and wires up the relevant signals. They are called from `init()`
 // so that the top-level component code stays focused on page composition.
 
-/// Shows `row` while at least one of `groups` is visible. No groups: always.
-fn show_with_any_of(row: &gtk4::ListBoxRow, groups: Vec<gtk4::Widget>) {
-    if groups.is_empty() {
-        return;
-    }
-    let groups = Rc::new(groups);
-    row.set_visible(groups.iter().any(|group| group.get_visible()));
-    for group in groups.iter() {
-        let (row, groups) = (row.downgrade(), Rc::downgrade(&groups));
-        group.connect_visible_notify(move |_| {
-            if let (Some(row), Some(groups)) = (row.upgrade(), groups.upgrade()) {
-                row.set_visible(groups.iter().any(|group| group.get_visible()));
-            }
-        });
-    }
+/// Shows `row` as long as `group` is visible.
+fn show_with(row: &gtk4::ListBoxRow, group: &gtk4::Widget) {
+    group.bind_property("visible", row, "visible").sync_create().build();
 }
 
 fn about_dialog() -> adw::AboutDialog {
@@ -883,11 +928,8 @@ fn about_dialog() -> adw::AboutDialog {
 /// Hint group hosted on the keyboard page. Surfaces the ASUS hardware-key
 /// shortcut help row plus two app-level toggles (fan-profile hotkey + OSD).
 ///
-/// `fan_hotkey_tx` is the `watch::Sender` that `services::fan_hotkey::run`
-/// subscribes to — toggling the row pushes the new state to the running task.
-fn build_asus_key_hint_group(
-    fan_hotkey_tx: tokio::sync::watch::Sender<bool>,
-) -> adw::PreferencesGroup {
+/// The hotkey needs the fan group of the system page: turning it on builds that page.
+fn build_asus_key_hint_group(sender: &ComponentSender<AppModel>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     group.set_title(&t!("asus_key_hint_group_title"));
 
@@ -902,10 +944,11 @@ fn build_asus_key_hint_group(
     fan_hotkey_row.set_title(&t!("fan_hotkey_enable_title"));
     fan_hotkey_row.set_subtitle(&t!("fan_hotkey_enable_subtitle"));
     fan_hotkey_row.set_active(cfg.power_profile_hotkey);
+    let sender = sender.input_sender().clone();
     fan_hotkey_row.connect_active_notify(move |row| {
         let active = row.is_active();
         crate::services::config::AppConfig::update(|c| c.power_profile_hotkey = active);
-        let _ = fan_hotkey_tx.send(active);
+        sender.emit(AppMsg::OpenPage("system"));
     });
     group.add(&fan_hotkey_row);
 

@@ -25,21 +25,16 @@ fn autostart_path() -> Option<PathBuf> {
     })
 }
 
-/// The program that login should start: this one, wherever it was built or installed.
-fn program() -> Option<PathBuf> {
+/// What login should start: the background program next to this one, wherever
+/// it was built or installed. It opens no window.
+fn command() -> Option<(PathBuf, &'static str)> {
     match std::env::var_os("APPIMAGE") {
-        Some(image) => Some(image.into()),
-        // The kernel adds " (deleted)" when an update has replaced the running program.
-        None => std::env::current_exe().ok().map(|path| {
-            match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
-                Some(updated) => updated.into(),
-                None => path,
-            }
-        }),
+        Some(image) => Some((image.into(), " --background")),
+        None => crate::services::background::sibling().map(|program| (program, "")),
     }
 }
 
-fn entry(program: &Path) -> String {
+fn entry(program: &Path, arguments: &str) -> String {
     // Quoting rules of the Desktop Entry Specification for Exec.
     let quoted: String = program
         .to_string_lossy()
@@ -55,7 +50,7 @@ fn entry(program: &Path) -> String {
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Ayuz (Vivobook)\n\
-         Exec=\"{quoted}\" --hidden\n\
+         Exec=\"{quoted}\"{arguments}\n\
          Hidden=false\n\
          StartupNotify=false\n\
          X-GNOME-Autostart-enabled=true\n"
@@ -64,21 +59,21 @@ fn entry(program: &Path) -> String {
 
 /// `true` only if login starts this program and not another copy of Ayuz.
 pub fn is_enabled() -> bool {
-    let (Some(path), Some(program)) = (autostart_path(), program()) else {
+    let (Some(path), Some((program, arguments))) = (autostart_path(), command()) else {
         return false;
     };
-    std::fs::read_to_string(path).is_ok_and(|text| text == entry(&program))
+    std::fs::read_to_string(path).is_ok_and(|text| text == entry(&program, arguments))
 }
 
 pub fn set_enabled(enable: bool) {
-    let (Some(path), Some(program)) = (autostart_path(), program()) else {
+    let (Some(path), Some((program, arguments))) = (autostart_path(), command()) else {
         return;
     };
     if enable {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(&path, entry(&program));
+        let _ = std::fs::write(&path, entry(&program, arguments));
     } else {
         let _ = std::fs::remove_file(&path);
     }
@@ -90,7 +85,7 @@ mod tests {
 
     #[test]
     fn exec_is_quoted() {
-        assert!(entry(Path::new("/home/me/my apps/ayuz")).contains("\nExec=\"/home/me/my apps/ayuz\" --hidden\n"));
-        assert!(entry(Path::new("/50%/a$b")).contains("Exec=\"/50%%/a\\\\$b\""));
+        assert!(entry(Path::new("/home/me/my apps/ayuz"), " --background").contains("\nExec=\"/home/me/my apps/ayuz\" --background\n"));
+        assert!(entry(Path::new("/50%/a$b"), "").contains("Exec=\"/50%%/a\\\\$b\""));
     }
 }

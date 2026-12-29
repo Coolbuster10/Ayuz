@@ -22,8 +22,8 @@ use rust_i18n::t;
 // / `interface` attributes, so these constants are only used at runtime call
 // sites (object-manager probes, interface filters). Keep them in sync with the
 // `#[zbus::proxy(...)]` attributes below.
-pub(crate) const ASUSD_SERVICE: &str = "xyz.ljones.Asusd";
-pub(crate) const AURA_INTERFACE: &str = "xyz.ljones.Aura";
+pub const ASUSD_SERVICE: &str = "xyz.ljones.Asusd";
+pub const AURA_INTERFACE: &str = "xyz.ljones.Aura";
 
 // ── Singleton-proxy helper ───────────────────────────────────────────────────
 //
@@ -55,6 +55,18 @@ macro_rules! proxy_singleton {
     };
 }
 pub(crate) use proxy_singleton;
+
+#[zbus::proxy(
+    interface = "org.freedesktop.login1.Manager",
+    default_service = "org.freedesktop.login1",
+    default_path = "/org/freedesktop/login1"
+)]
+pub trait LogindManager {
+    #[zbus(signal)]
+    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
+    fn get_session(&self, session_id: &str) -> zbus::Result<zbus::zvariant::OwnedObjectPath>;
+    fn get_session_by_pid(&self, pid: u32) -> zbus::Result<zbus::zvariant::OwnedObjectPath>;
+}
 
 #[zbus::proxy(
     interface = "xyz.ljones.Platform",
@@ -105,7 +117,7 @@ static SYSTEM_BUS: tokio::sync::OnceCell<zbus::Connection> =
 
 /// Returns a shared handle to the system D-Bus connection, opening it once
 /// and reusing it across all proxies and probes.
-pub(crate) async fn system_bus_connection() -> Result<zbus::Connection, String> {
+pub async fn system_bus_connection() -> Result<zbus::Connection, String> {
     let conn = SYSTEM_BUS
         .get_or_try_init(|| async {
             zbus::Connection::system()

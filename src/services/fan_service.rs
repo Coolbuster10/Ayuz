@@ -68,8 +68,15 @@ pub async fn set_curve(points: &[CurvePoint]) -> Result<FanStatus, String> {
     request(&format!("curve {}", format_curve(points))).await
 }
 
-/// Reads the saved curve. `Ok(None)`: this version of the service has no curves.
-pub async fn curve() -> Result<Option<Vec<CurvePoint>>, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnCurve {
+    pub points: Vec<CurvePoint>,
+    /// `false`: a copy of the normal curve, until the user saves one.
+    pub saved: bool,
+}
+
+/// `Ok(None)`: this version of the service has no curves of the user's own.
+pub async fn curve() -> Result<Option<OwnCurve>, String> {
     Ok(parse_curve(&exchange("curve").await?))
 }
 
@@ -142,8 +149,11 @@ fn parse_fans(text: &str) -> Option<FanSpeeds> {
     })
 }
 
-fn parse_curve(answer: &str) -> Option<Vec<CurvePoint>> {
-    answer
+/// "48:22 50:25 …", and a second line as long as the curve is not saved.
+fn parse_curve(answer: &str) -> Option<OwnCurve> {
+    let mut lines = answer.lines();
+    let points = lines
+        .next()?
         .split_whitespace()
         .map(|point| {
             let (celsius, percent) = point.split_once(':')?;
@@ -153,7 +163,11 @@ fn parse_curve(answer: &str) -> Option<Vec<CurvePoint>> {
             })
         })
         .collect::<Option<Vec<_>>>()
-        .filter(|points| points.len() >= 2)
+        .filter(|points| (5..=6).contains(&points.len()))?;
+    Some(OwnCurve {
+        points,
+        saved: lines.next().is_none(),
+    })
 }
 
 fn format_curve(points: &[CurvePoint]) -> String {
@@ -203,11 +217,11 @@ mod tests {
 
     #[test]
     fn curve_round_trip() {
-        let text = "48:22 50:25 60:32 68:45 75:65 80:80 85:100";
-        assert_eq!(
-            format_curve(&parse_curve(&format!("{text}\n")).unwrap()),
-            text
-        );
+        let text = "48:22 50:25 60:32 68:45 80:80 85:100";
+        let saved = parse_curve(&format!("{text}\n")).unwrap();
+        assert_eq!((format_curve(&saved.points).as_str(), saved.saved), (text, true));
+        let copy = parse_curve(&format!("{text}\nNot saved yet.\n")).unwrap();
+        assert_eq!((copy.points, copy.saved), (saved.points, false));
         assert_eq!(parse_curve("Unknown word.\n"), None);
     }
 }

@@ -20,7 +20,7 @@ use relm4::prelude::*;
 use rust_i18n::t;
 
 use super::cosmic_panel;
-use super::helpers::run_qdbus;
+use crate::services::commands::run_qdbus;
 use crate::services::commands::{is_cosmic_desktop, is_kde_desktop, run_command_blocking};
 use crate::services::config::AppConfig;
 

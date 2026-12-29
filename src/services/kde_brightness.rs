@@ -37,7 +37,7 @@ static SESSION_BUS: tokio::sync::OnceCell<zbus::Connection> =
     tokio::sync::OnceCell::const_new();
 
 /// Returns a shared handle to the session D-Bus connection.
-pub(crate) async fn session_bus_connection() -> Result<zbus::Connection, String> {
+pub async fn session_bus_connection() -> Result<zbus::Connection, String> {
     let conn = SESSION_BUS
         .get_or_try_init(|| async {
             zbus::Connection::session()

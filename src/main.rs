@@ -15,20 +15,15 @@
 // along with this program.  If not, see https://www.gnu.org/licenses/.
 
 mod app;
-mod autostart;
 mod components;
 mod search;
-mod services;
-mod sys_paths;
 mod tray;
+
+pub(crate) use ayuz_core::{APP_ID, NUMBERPAD_SOCKET, autostart, services, sys_paths};
 
 use gtk4::gdk;
 
 rust_i18n::i18n!("locales", fallback = "en");
-
-/// Not the ID of the original Ayuz, so that both can be installed and run side by side.
-pub(crate) const APP_ID: &str = "io.github.coolbuster10.ayuz";
-pub(crate) const NUMBERPAD_SOCKET: &str = "ayuz-vivobook-numberpad";
 
 const STYLE_CSS: &str = include_str!("../assets/style.css");
 
@@ -52,6 +47,29 @@ fn main() {
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("ayuz: {}", rust_i18n::t!("error_running_as_root"));
         std::process::exit(1);
+    }
+
+    // Inside an AppImage the background program can only be started through this one.
+    // Older autostart entries have --hidden, which only few features still need.
+    let hidden = std::env::args().any(|arg| arg == "--hidden");
+    if std::env::args().any(|arg| arg == "--background")
+        || (hidden && !services::background::window_has_to_stay())
+    {
+        use std::os::unix::process::CommandExt;
+        let error = services::background::sibling()
+            .map(|program| std::process::Command::new(program).exec());
+        eprintln!("ayuz: --background: {error:?}");
+        std::process::exit(1);
+    }
+    if std::env::args().any(|arg| arg == "--install-gnome-extension") {
+        match services::gnome_extension::install() {
+            Ok(()) => println!("{}", rust_i18n::t!("gnome_setup_login")),
+            Err(e) => {
+                eprintln!("ayuz: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
 
     let config = services::config::AppConfig::load();

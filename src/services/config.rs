@@ -101,6 +101,33 @@ pub struct KeyboardLight {
     pub brightness: u8,
 }
 
+/// Touchpad edge gestures, see [`crate::services::edge_gestures`].
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct GestureSettings {
+    pub volume: bool,
+    pub brightness: bool,
+    pub seek: bool,
+    pub play_pause: bool,
+    /// 50 to 200 percent.
+    pub sensitivity: u32,
+    /// Up is less and right is back.
+    pub swap: bool,
+}
+
+impl Default for GestureSettings {
+    fn default() -> Self {
+        Self {
+            volume: true,
+            brightness: true,
+            seek: true,
+            play_pause: true,
+            sensitivity: 100,
+            swap: false,
+        }
+    }
+}
+
 /// A named hardware + software preset that can be switched at runtime.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Profile {
@@ -135,6 +162,8 @@ pub struct Profile {
     pub kbd_dim_threshold: f64,
     pub touchpad_active: bool,
     pub input_gestures_active: bool,
+    #[serde(default)]
+    pub gestures: GestureSettings,
     pub input_fn_key_locked: bool,
     #[serde(default)]
     pub numberpad_active: bool,
@@ -180,6 +209,9 @@ pub struct Profile {
     /// `None` until the user picks a light, so that Ayuz leaves the keyboard alone.
     #[serde(default)]
     pub keyboard_light: Option<KeyboardLight>,
+    /// Show the light again after login and sleep.
+    #[serde(default = "default_true")]
+    pub keyboard_light_restore: bool,
 
     // AniMatrix LED panel
     #[serde(default = "default_animatrix_enable")]
@@ -228,6 +260,7 @@ impl Default for Profile {
             kbd_dim_threshold: 35.0,
             touchpad_active: true,
             input_gestures_active: false,
+            gestures: GestureSettings::default(),
             input_fn_key_locked: false,
             numberpad_active: false,
             typing_disable_gestures: false,
@@ -248,6 +281,7 @@ impl Default for Profile {
             aura_speed: "Med".to_string(),
             aura_direction: "Right".to_string(),
             keyboard_light: None,
+            keyboard_light_restore: true,
             animatrix_enable_display: true,
             animatrix_brightness: 2,
             animatrix_builtins_enabled: true,
@@ -397,6 +431,22 @@ impl AppConfig {
             config.clone()
         };
         snapshot.save();
+    }
+
+    /// Like [`AppConfig::update`], but the file is complete when this returns:
+    /// the background program reads it next.
+    pub fn update_now(f: impl FnOnce(&mut Self)) {
+        let snapshot = {
+            let mut guard = CONFIG_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let config = guard.get_or_insert_with(Self::load_from_disk);
+            f(config);
+            // Older snapshots that still wait for their turn are out of date now.
+            SAVE_SEQ.fetch_add(1, Ordering::AcqRel);
+            config.clone()
+        };
+        snapshot.write_to_disk();
     }
 
     /// Returns a reference to the currently active profile.

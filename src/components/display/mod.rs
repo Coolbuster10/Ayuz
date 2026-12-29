@@ -16,7 +16,8 @@
 
 pub mod color_gamut;
 pub(crate) mod cosmic_panel;
-pub(crate) mod helpers;
+pub(crate) mod gnome_oled;
+mod helpers;
 pub mod oled_care;
 pub mod oled_dimming;
 pub mod target_mode;

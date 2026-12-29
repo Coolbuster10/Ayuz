@@ -16,14 +16,13 @@
 
 //! Desktop-environment agnostic touchpad enable/disable.
 //!
-//! Shared by the manual switch in [`crate::components::touchpad::touchpad`] and
+//! Shared by the manual switch on the touchpad page and
 //! the automatic "disable while typing" watcher in
 //! [`crate::services::typing_watch`].
 
 use rust_i18n::t;
 
-use crate::components::display::helpers::run_qdbus;
-use crate::services::commands::{is_gnome_desktop, is_kde_desktop, run_command_blocking};
+use crate::services::commands::{is_gnome_desktop, is_kde_desktop, run_command_blocking, run_qdbus};
 
 /// Whether the current desktop environment supports touchpad toggling.
 pub fn desktop_supported() -> bool {

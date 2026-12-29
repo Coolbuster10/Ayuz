@@ -168,9 +168,7 @@ gestures_volume_title: "Ajustar volume"
 gestures_volume_subtitle: "Deslize para cima ou para baixo na borda esquerda."
 gestures_brightness_title: "Ajustar brilho"
 gestures_brightness_subtitle: "Deslize para cima ou para baixo na borda direita."
-gestures_media_title: "Controlar mídia em segundo plano"
-gestures_media_subtitle: "Deslize um dedo para os lados na borda superior. Pula faixas em apps de mídia em segundo plano como Spotify ou VLC (via playerctl)."
-gestures_deps_missing_warning: "brightnessctl e/ou playerctl não estão instalados. Os gestos de brilho e mídia estão indisponíveis."
+gestures_deps_missing_warning: "brightnessctl não está instalado. O gesto de brilho está indisponível."
 
 # touchpad
 touchpad_group_title: "Touchpad"

@@ -14,20 +14,16 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see https://www.gnu.org/licenses/.
 
-use futures_util::StreamExt;
 use gtk4 as gtk;
 use gtk4::{gdk, glib};
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
 use rust_i18n::t;
-use std::cell::RefCell;
-use std::rc::Rc;
 
-use crate::components::keyboard::auto_backlight::LogindManagerProxy;
+use crate::services::background;
 use crate::services::config::{AppConfig, KeyboardLight, LightMode};
-use crate::services::dbus::system_bus_connection;
-use crate::services::lamp_array::{self, Command, Event, Keyboard};
+use crate::services::lamp_array;
 use crate::sys_paths::SYS_KBD_BACKLIGHT;
 
 /// Shown until the user picks something; nothing is sent before that.
@@ -38,15 +34,18 @@ const FIRST_LIGHT: KeyboardLight = KeyboardLight {
 };
 
 /// Color and effects of a HID LampArray keyboard. Hidden when there is none.
+///
+/// This page only saves the choice. The background program sends it to the keyboard.
 pub struct KeyboardLightModel {
     light: KeyboardLight,
     /// The user has picked a light, now or in an earlier session.
     chosen: bool,
     zones: Option<u16>,
     permission_missing: bool,
+    failed: bool,
     /// The keyboard light key has switched the backlight off, so no color can be seen.
     backlight_off: bool,
-    keyboard: Rc<RefCell<Option<Keyboard>>>,
+    restore: bool,
 }
 
 #[derive(Debug)]
@@ -56,26 +55,14 @@ pub enum KeyboardLightMsg {
     SetBrightness(u8),
     /// Apply the light of an Ayuz profile without saving.
     LoadProfile(Option<KeyboardLight>),
-    Device(Event),
-    /// Look at the level that the keyboard light key has set.
-    ReadBacklight,
-}
-
-#[derive(Debug)]
-pub enum KeyboardLightCommandOutput {
-    /// The laptop goes to sleep (`true`) or has woken up (`false`).
-    Sleep(bool),
+    SetRestore(bool),
+    /// Look at the keyboard, and at the level that its light key has set.
+    Look,
 }
 
 impl KeyboardLightModel {
     fn mode_is(&self, mode: LightMode) -> bool {
         self.chosen && self.light.mode == mode
-    }
-
-    fn send(&self, command: Command) {
-        if let Some(keyboard) = self.keyboard.borrow().as_ref() {
-            keyboard.send(command);
-        }
     }
 
     fn pick(&mut self, light: KeyboardLight) {
@@ -85,8 +72,13 @@ impl KeyboardLightModel {
         }
         self.light = light;
         self.chosen = true;
-        AppConfig::update(|c| c.active_profile_mut().keyboard_light = Some(light));
-        self.send(Command::Show(light));
+        self.show();
+    }
+
+    fn show(&self) {
+        let light = self.light;
+        AppConfig::update_now(|c| c.active_profile_mut().keyboard_light = Some(light));
+        background::start(true);
     }
 
     fn rgba(&self) -> gdk::RGBA {
@@ -109,18 +101,17 @@ fn permission_command() -> String {
 }
 
 #[relm4::component(pub)]
-impl Component for KeyboardLightModel {
+impl SimpleComponent for KeyboardLightModel {
     type Init = ();
     type Input = KeyboardLightMsg;
     type Output = String;
-    type CommandOutput = KeyboardLightCommandOutput;
 
     view! {
         adw::PreferencesGroup {
             set_title: &t!("kbd_light_group_title"),
             set_description: Some(&t!("kbd_light_group_desc")),
             set_visible: present,
-            connect_map => KeyboardLightMsg::ReadBacklight,
+            connect_map => KeyboardLightMsg::Look,
 
             add = &adw::ActionRow {
                 #[watch]
@@ -220,6 +211,16 @@ impl Component for KeyboardLightModel {
                     set_xalign: 1.0,
                 },
             },
+
+            add = &adw::SwitchRow {
+                set_title: &t!("kbd_light_restore_title"),
+                set_subtitle: &t!("kbd_light_restore_subtitle"),
+                #[watch]
+                set_active: model.restore,
+                connect_active_notify[sender] => move |row| {
+                    sender.input(KeyboardLightMsg::SetRestore(row.is_active()));
+                },
+            },
         }
     }
 
@@ -229,31 +230,21 @@ impl Component for KeyboardLightModel {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let present = lamp_array::is_present();
-        let saved = AppConfig::load().active_profile().keyboard_light;
-        let keyboard = present.then(|| {
-            let input = sender.input_sender().clone();
-            Keyboard::start(move |event| input.emit(KeyboardLightMsg::Device(event)))
-        });
-
+        let config = AppConfig::load();
+        let profile = config.active_profile();
+        let saved = profile.keyboard_light;
         let model = KeyboardLightModel {
             light: saved.unwrap_or(FIRST_LIGHT),
             chosen: saved.is_some(),
             zones: None,
             permission_missing: false,
+            failed: false,
             backlight_off: false,
-            keyboard: Rc::new(RefCell::new(keyboard)),
+            restore: profile.keyboard_light_restore,
         };
         let widgets = view_output!();
 
         if present {
-            if let Some(light) = saved {
-                model.send(Command::Show(light));
-            }
-
-            // Dropping it waits until an effect has ended in a steady light.
-            let keyboard = model.keyboard.clone();
-            relm4::main_application().connect_shutdown(move |_| drop(keyboard.take()));
-
             let group = root.downgrade();
             let input = sender.input_sender().clone();
             glib::timeout_add_seconds_local(2, move || {
@@ -261,18 +252,16 @@ impl Component for KeyboardLightModel {
                     return glib::ControlFlow::Break;
                 };
                 if group.is_mapped() {
-                    input.emit(KeyboardLightMsg::ReadBacklight);
+                    input.emit(KeyboardLightMsg::Look);
                 }
                 glib::ControlFlow::Continue
             });
-
-            sender.command(|out, shutdown| shutdown.register(watch_sleep(out)).drop_on_shutdown());
         }
 
         ComponentParts { model, widgets }
     }
 
-    fn update(&mut self, msg: KeyboardLightMsg, sender: ComponentSender<Self>, _root: &Self::Root) {
+    fn update(&mut self, msg: KeyboardLightMsg, sender: ComponentSender<Self>) {
         match msg {
             KeyboardLightMsg::SetMode(mode) => self.pick(KeyboardLight { mode, ..self.light }),
             KeyboardLightMsg::SetColor(color) if color != self.light.color => {
@@ -292,53 +281,43 @@ impl Component for KeyboardLightModel {
                 if let Some(light) = light {
                     self.light = light;
                     self.chosen = true;
-                    self.send(Command::Show(light));
+                }
+                self.restore = AppConfig::load().active_profile().keyboard_light_restore;
+            }
+            KeyboardLightMsg::SetRestore(restore) => {
+                if restore != self.restore {
+                    self.restore = restore;
+                    AppConfig::update_now(|c| {
+                        c.active_profile_mut().keyboard_light_restore = restore;
+                    });
+                    background::start(false);
                 }
             }
-            KeyboardLightMsg::Device(Event::Ready(zones)) => {
-                self.zones = Some(zones);
-                self.permission_missing = false;
-            }
-            KeyboardLightMsg::Device(Event::NoPermission) => self.permission_missing = true,
-            KeyboardLightMsg::Device(Event::Failed(error)) => {
-                let _ = sender.output(t!("error_kbd_light", error = error).to_string());
-            }
-            KeyboardLightMsg::ReadBacklight => {
+            KeyboardLightMsg::Look => {
+                if self.zones.is_none() {
+                    match lamp_array::zones() {
+                        Ok(zones) => {
+                            self.zones = Some(zones);
+                            // The user has just given the permission.
+                            if std::mem::take(&mut self.permission_missing) && self.chosen {
+                                self.show();
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                            self.permission_missing = true;
+                        }
+                        // Said once: the page looks again every two seconds.
+                        Err(e) if !self.failed => {
+                            self.failed = true;
+                            let error = t!("error_kbd_light", error = e.to_string());
+                            let _ = sender.output(error.to_string());
+                        }
+                        Err(_) => {}
+                    }
+                }
                 self.backlight_off = std::fs::read_to_string(SYS_KBD_BACKLIGHT)
                     .is_ok_and(|level| level.trim() == "0");
             }
-        }
-    }
-
-    fn update_cmd(
-        &mut self,
-        msg: KeyboardLightCommandOutput,
-        _sender: ComponentSender<Self>,
-        _root: &Self::Root,
-    ) {
-        let KeyboardLightCommandOutput::Sleep(asleep) = msg;
-        self.send(if asleep {
-            Command::Sleep
-        } else {
-            Command::Wake
-        });
-    }
-}
-
-/// Without logind the light still works, only not after sleep.
-async fn watch_sleep(out: relm4::Sender<KeyboardLightCommandOutput>) {
-    let Ok(conn) = system_bus_connection().await else {
-        return;
-    };
-    let Ok(logind) = LogindManagerProxy::new(&conn).await else {
-        return;
-    };
-    let Ok(mut signals) = logind.receive_prepare_for_sleep().await else {
-        return;
-    };
-    while let Some(signal) = signals.next().await {
-        if let Ok(args) = signal.args() {
-            out.emit(KeyboardLightCommandOutput::Sleep(args.start));
         }
     }
 }
