@@ -1,7 +1,7 @@
 <h1 align="center">
   <img src="assets/trayicon.png" alt="Ayuz icon" width="128" height="128"/>
   <br>
-  Ayuz
+  Ayuz for the Vivobook S14 M5406WA (beta)
 </h1>
 
 <p align="center">
@@ -9,7 +9,12 @@
 </p>
 
 <p align="center">
-  <strong>Tested on:</strong> ASUS Zenbook S16 · Fedora 43 · KDE Plasma
+  An unofficial fork of <a href="https://github.com/Traciges/Ayuz">Ayuz by Traciges</a> (Guido Philipp), who wrote the app.
+</p>
+
+<p align="center">
+  <strong>This fork is tested only on:</strong> ASUS Vivobook S14 M5406WA · CachyOS · GNOME 51<br>
+  <strong>The original is tested on:</strong> ASUS Zenbook S16 · Fedora 43 · KDE Plasma
 </p>
 
 ---
@@ -23,7 +28,10 @@
 
 ## This fork: Vivobook S14 M5406WA
 
-Changed by Coolbuster10 on 2026-12-29, based on [Traciges/Ayuz](https://github.com/Traciges/Ayuz) 1.1.12.
+> [!WARNING]
+> **Beta: tested on one laptop only, the M5406WA.** Much of it was tested with a simulated touchpad, keyboard and fans in a separate GNOME session, and only lightly in daily use. KDE and COSMIC were not tested again after the changes.
+
+All credit for the app goes to [Traciges](https://github.com/Traciges) and the contributors of [Traciges/Ayuz](https://github.com/Traciges/Ayuz). This fork is based on version 1.1.12 and is not connected to them. Please report problems with it here, not there. Changed by Coolbuster10 on 2026-12-29:
 
 - **Fans**: temperatures, fan speeds, modes and your own curve with 5 or 6 dots, through the service of [vivobook-fan-curve](https://github.com/Coolbuster10/vivobook-fan-curve). The service checks and saves the curve. The page is hidden when the service is not installed.
 - **Keyboard Light**: color, brightness, off, breathing and rainbow for the ITE5570 (`0018:0B05:5570`), with standard HID LampArray reports only. The light comes back after sleep, and after login if *Launch on System Startup* is on.
@@ -281,6 +289,8 @@ On all other models the AniMatrix section is shown as grayed out.
 
 ## Installation
 
+> The packages and releases below are the **original** Ayuz, without the changes of this fork. For the fork, see [Install](#install).
+
 ### Package Managers:
 
 **Fedora (Copr - Community Maintained)** <br>
@@ -447,8 +457,8 @@ Download the package matching your distribution from the [GitHub Releases](https
 ### Build from source
 
 ```bash
-git clone https://github.com/Traciges/ayuz
-cd ayuz
+git clone https://github.com/Coolbuster10/Ayuz
+cd Ayuz
 cargo build --release
 ./target/release/ayuz
 ```
