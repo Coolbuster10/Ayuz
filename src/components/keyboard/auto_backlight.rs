@@ -54,7 +54,9 @@ trait SensorProxy {
     default_service = "org.freedesktop.login1",
     default_path = "/org/freedesktop/login1"
 )]
-trait LogindManager {
+pub(crate) trait LogindManager {
+    #[zbus(signal)]
+    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
     fn get_session(&self, session_id: &str) -> zbus::Result<zbus::zvariant::OwnedObjectPath>;
     fn get_session_by_pid(&self, pid: u32) -> zbus::Result<zbus::zvariant::OwnedObjectPath>;
 }
@@ -143,6 +145,8 @@ impl Component for AutoBacklightModel {
         adw::PreferencesGroup {
             set_title: &t!("backlight_group_title"),
             set_description: Some(&t!("backlight_group_desc")),
+            #[watch]
+            set_visible: model.sensor_available,
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {

@@ -27,8 +27,8 @@ use crate::services::dbus;
 
 /// State for the battery settings component.
 pub struct BatteryModel {
-    /// Whether the `asusd` daemon is reachable; disables charge controls when `false`.
-    asusd_available: bool,
+    /// Whether asusd or UPower can set the charge limit; hides the charge controls when `false`.
+    charge_limit_available: bool,
     /// When `true`, the charge limit is capped at 80% to extend long-term battery health.
     maintenance_mode_active: bool,
     /// When `true`, the charge limit is temporarily raised to 100% for up to 24 hours.
@@ -65,8 +65,8 @@ pub enum BatteryMsg {
 /// Async command results for the battery component.
 #[derive(Debug)]
 pub enum BatteryCommandOutput {
-    /// Result of the initial `asusd` availability check.
-    AsusdChecked(bool),
+    /// Result of the initial check for a charge limit.
+    ChargeLimitChecked(bool),
     /// Confirmation that the charge limit was successfully written.
     ChargeLimitSet(u8),
     /// Charge limit write failed; carries previous toggle states for rollback.
@@ -85,7 +85,7 @@ pub enum BatteryCommandOutput {
     Error(String),
     /// Fired after the 24-hour full-charge timer expires, triggering a revert to 80%.
     TimerElapsed,
-    /// Charge limit value read from `asusd` during initialisation.
+    /// Charge limit value read during initialisation.
     InitValue(u8),
     /// Deep-sleep state read from `/sys/power/mem_sleep` during initialisation.
     InitDeepSleep(bool),
@@ -106,13 +106,8 @@ impl Component for BatteryModel {
         adw::PreferencesGroup {
             set_title: &glib::markup_escape_text(&t!("battery_group_title")),
             set_description: Some(&t!("battery_group_desc")),
-
-            #[template]
-            add = &crate::components::widgets::DaemonWarningLabel {
-                #[watch]
-                set_visible: !model.asusd_available,
-                set_label: &t!("asusd_missing_warning"),
-            },
+            #[watch]
+            set_visible: model.charge_limit_available || model.deep_sleep_supported,
 
             add = &adw::SwitchRow {
                 set_title: &t!("battery_maintenance_title"),
@@ -122,7 +117,7 @@ impl Component for BatteryModel {
                 set_active: model.maintenance_mode_active,
 
                 #[watch]
-                set_sensitive: model.asusd_available,
+                set_visible: model.charge_limit_available,
 
                 connect_active_notify[sender] => move |switch| {
                     sender.input(BatteryMsg::ToggleMaintenanceMode(switch.is_active()));
@@ -137,7 +132,9 @@ impl Component for BatteryModel {
                 set_active: model.full_charge_active,
 
                 #[watch]
-                set_sensitive: model.asusd_available && model.maintenance_mode_active,
+                set_visible: model.charge_limit_available,
+                #[watch]
+                set_sensitive: model.maintenance_mode_active,
 
                 connect_active_notify[sender] => move |switch| {
                     sender.input(BatteryMsg::ToggleFullCharge(switch.is_active()));
@@ -146,14 +143,9 @@ impl Component for BatteryModel {
 
             add = &adw::SwitchRow {
                 set_title: &t!("battery_deep_sleep_title"),
+                set_subtitle: &t!("battery_deep_sleep_subtitle"),
                 #[watch]
-                set_subtitle: &if model.deep_sleep_supported {
-                    t!("battery_deep_sleep_subtitle")
-                } else {
-                    t!("battery_deep_sleep_not_supported")
-                },
-                #[watch]
-                set_sensitive: model.deep_sleep_supported,
+                set_visible: model.deep_sleep_supported,
                 #[watch]
                 set_active: model.deep_sleep_active,
 
@@ -170,7 +162,7 @@ impl Component for BatteryModel {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let model = BatteryModel {
-            asusd_available: false,
+            charge_limit_available: false,
             maintenance_mode_active: false,
             full_charge_active: false,
             deep_sleep_active: false,
@@ -182,8 +174,8 @@ impl Component for BatteryModel {
         sender.command(|out, shutdown| {
             shutdown
                 .register(async move {
-                    let available = dbus::check_asusd_available().await;
-                    out.emit(BatteryCommandOutput::AsusdChecked(available));
+                    let available = dbus::check_charge_limit_available().await;
+                    out.emit(BatteryCommandOutput::ChargeLimitChecked(available));
 
                     if !available {
                         return;
@@ -224,7 +216,7 @@ impl Component for BatteryModel {
     fn update(&mut self, msg: BatteryMsg, sender: ComponentSender<Self>, _root: &Self::Root) {
         match msg {
             BatteryMsg::ToggleMaintenanceMode(active) => {
-                if !self.asusd_available || active == self.maintenance_mode_active {
+                if !self.charge_limit_available || active == self.maintenance_mode_active {
                     return;
                 }
                 let previous_maintenance = self.maintenance_mode_active;
@@ -319,7 +311,7 @@ impl Component for BatteryModel {
                 });
             }
             BatteryMsg::ToggleFullCharge(active) => {
-                if !self.asusd_available || active == self.full_charge_active {
+                if !self.charge_limit_available || active == self.full_charge_active {
                     return;
                 }
                 let previous_maintenance = self.maintenance_mode_active;
@@ -385,8 +377,8 @@ impl Component for BatteryModel {
         _root: &Self::Root,
     ) {
         match msg {
-            BatteryCommandOutput::AsusdChecked(available) => {
-                self.asusd_available = available;
+            BatteryCommandOutput::ChargeLimitChecked(available) => {
+                self.charge_limit_available = available;
             }
             BatteryCommandOutput::InitValue(val) => {
                 self.maintenance_mode_active = val != 100;

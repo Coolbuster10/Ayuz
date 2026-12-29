@@ -26,6 +26,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 rog_anime = { version = "1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+pangocairo = "0.21"
 
 # The profile that 'dist' will build with
 [profile.dist]

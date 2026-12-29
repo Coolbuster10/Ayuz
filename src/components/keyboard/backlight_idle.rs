@@ -20,6 +20,7 @@ use relm4::adw::prelude::*;
 use relm4::prelude::*;
 use rust_i18n::t;
 
+use crate::services::commands::which_exists;
 use crate::services::config::AppConfig;
 
 /// Controls when the keyboard backlight idle-timeout is active.
@@ -115,6 +116,8 @@ fn busctl_resume_cmd(
 }
 
 pub struct BacklightIdleModel {
+    /// Whether `swayidle`, which does the waiting, is installed; hides the group when `false`.
+    swayidle_available: bool,
     timeout_mode: TimeoutMode,
     ac_index: u32,
     battery_index: u32,
@@ -151,6 +154,7 @@ pub enum BacklightIdleMsg {
 
 #[derive(Debug)]
 pub enum BacklightIdleCommandOutput {
+    SwayidleChecked(bool),
     Error(String),
 }
 
@@ -165,6 +169,8 @@ impl Component for BacklightIdleModel {
         adw::PreferencesGroup {
             set_title: &t!("sleep_group_title"),
             set_description: Some(&t!("sleep_group_desc")),
+            #[watch]
+            set_visible: model.swayidle_available,
 
             add = &adw::ActionRow {
                 set_title: &t!("sleep_mode_never_title"),
@@ -254,7 +260,8 @@ impl Component for BacklightIdleModel {
             });
         }
 
-        let mut model = BacklightIdleModel {
+        let model = BacklightIdleModel {
+            swayidle_available: false,
             timeout_mode: mode,
             ac_index: p.kbd_timeout_battery_ac_index,
             battery_index: p.kbd_timeout_battery_only_index,
@@ -267,7 +274,16 @@ impl Component for BacklightIdleModel {
         };
 
         let widgets = view_output!();
-        model.apply_timeout(mode, &sender);
+
+        sender.command(|out, shutdown| {
+            shutdown
+                .register(async move {
+                    let found = which_exists("swayidle").await;
+                    out.emit(BacklightIdleCommandOutput::SwayidleChecked(found));
+                })
+                .drop_on_shutdown()
+        });
+
         ComponentParts { model, widgets }
     }
 
@@ -336,6 +352,10 @@ impl Component for BacklightIdleModel {
         _root: &Self::Root,
     ) {
         match msg {
+            BacklightIdleCommandOutput::SwayidleChecked(found) => {
+                self.swayidle_available = found;
+                self.apply_timeout(self.timeout_mode, &sender);
+            }
             BacklightIdleCommandOutput::Error(e) => {
                 let _ = sender.output(e);
             }
@@ -347,13 +367,14 @@ impl BacklightIdleModel {
     /// (Re)starts the `swayidle` daemon with the current timeout settings.
     ///
     /// Aborts any previously running `swayidle` task before spawning a new one.
-    /// Does nothing (and kills the old task) when `mode` is [`TimeoutMode::Never`].
+    /// Does nothing (and kills the old task) when `mode` is [`TimeoutMode::Never`]
+    /// or `swayidle` is missing.
     fn apply_timeout(&mut self, mode: TimeoutMode, sender: &ComponentSender<BacklightIdleModel>) {
         if let Some(task) = self.swayidle_task.take() {
             task.abort();
         }
 
-        if mode == TimeoutMode::Never {
+        if mode == TimeoutMode::Never || !self.swayidle_available {
             return;
         }
 

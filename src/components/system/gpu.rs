@@ -79,6 +79,8 @@ impl Component for GpuModel {
         adw::PreferencesGroup {
             set_title: &t!("gpu_group_title"),
             set_description: Some(&t!("gpu_group_desc")),
+            #[watch]
+            set_visible: model.gpu_switching_available,
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {

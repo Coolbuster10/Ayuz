@@ -23,10 +23,12 @@ use std::rc::Rc;
 const SCROLL_ANIMATION_DELAY_MS: u64 = 150;
 
 // (icon, i18n-key, stack-name)
-pub const NAV_ITEMS: [(&str, &str, &str); 8] = [
+pub const NAV_ITEMS: [(&str, &str, &str); 10] = [
     ("go-home-symbolic", "tab_home", "home"),
     ("video-display-symbolic", "tab_display", "display"),
     ("input-keyboard-symbolic", "tab_keyboard", "keyboard"),
+    ("keyboard-brightness-symbolic", "tab_keyboard_light", "keyboard_light"),
+    ("weather-windy-symbolic", "tab_fans", "fans"),
     ("preferences-color-symbolic", "tab_aura", "aura"),
     ("view-grid-symbolic", "tab_animatrix", "animatrix"),
     ("input-touchpad-symbolic", "tab_touchpad", "touchpad"),
@@ -135,6 +137,71 @@ static SEARCH_INDEX: &[SearchItem] = &[
         page_title_key: "tab_display",
         page_name: "display",
         component_key: "color_gamut",
+    },
+    // Fans
+    SearchItem {
+        title_key: "fans_group_title",
+        page_icon: "weather-windy-symbolic",
+        page_title_key: "tab_fans",
+        page_name: "fans",
+        component_key: "fans",
+    },
+    SearchItem {
+        title_key: "fans_temperatures_title",
+        page_icon: "weather-windy-symbolic",
+        page_title_key: "tab_fans",
+        page_name: "fans",
+        component_key: "fans",
+    },
+    SearchItem {
+        title_key: "fans_speeds_title",
+        page_icon: "weather-windy-symbolic",
+        page_title_key: "tab_fans",
+        page_name: "fans",
+        component_key: "fans",
+    },
+    SearchItem {
+        title_key: "fans_curve_title",
+        page_icon: "weather-windy-symbolic",
+        page_title_key: "tab_fans",
+        page_name: "fans",
+        component_key: "fans",
+    },
+    // Keyboard light
+    SearchItem {
+        title_key: "kbd_light_group_title",
+        page_icon: "keyboard-brightness-symbolic",
+        page_title_key: "tab_keyboard_light",
+        page_name: "keyboard_light",
+        component_key: "keyboard_light",
+    },
+    SearchItem {
+        title_key: "kbd_light_color_title",
+        page_icon: "keyboard-brightness-symbolic",
+        page_title_key: "tab_keyboard_light",
+        page_name: "keyboard_light",
+        component_key: "keyboard_light",
+    },
+    SearchItem {
+        title_key: "kbd_light_brightness_title",
+        page_icon: "keyboard-brightness-symbolic",
+        page_title_key: "tab_keyboard_light",
+        page_name: "keyboard_light",
+        component_key: "keyboard_light",
+    },
+    SearchItem {
+        title_key: "kbd_light_mode_breathing",
+        page_icon: "keyboard-brightness-symbolic",
+        page_title_key: "tab_keyboard_light",
+        page_name: "keyboard_light",
+        component_key: "keyboard_light",
+    },
+    SearchItem {
+        title_key: "kbd_light_mode_rainbow",
+        page_icon: "keyboard-brightness-symbolic",
+        page_title_key: "tab_keyboard_light",
+        page_name: "keyboard_light",
+        component_key: "keyboard_light",
     },
     // Aura
     SearchItem {
@@ -495,6 +562,10 @@ pub fn setup(
 
         let mut found = false;
         for item in SEARCH_INDEX {
+            // Hidden groups are not for this laptop.
+            if widget_map_c.get(item.component_key).is_some_and(|w| !w.get_visible()) {
+                continue;
+            }
             let title = t!(item.title_key);
             if title.to_lowercase().contains(&text) {
                 found = true;

@@ -83,6 +83,8 @@ impl Component for ApuMemModel {
         adw::PreferencesGroup {
             set_title: &t!("apu_mem_group_title"),
             set_description: Some(&t!("apu_mem_group_desc")),
+            #[watch]
+            set_visible: model.available,
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {

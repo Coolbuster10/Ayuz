@@ -24,6 +24,8 @@ use crate::components::display::OledDimmingModel;
 use crate::components::display::TargetModeModel;
 use crate::components::home::{HomeModel, HomeOutput};
 use crate::components::audio::volume::VolumeMsg;
+use crate::components::fans::FansModel;
+use crate::components::keyboard_light::{KeyboardLightModel, KeyboardLightMsg};
 use crate::components::display::color_gamut::ColorGamutMsg;
 use crate::components::display::oled_care::OledCareMsg;
 use crate::components::display::oled_dimming::OledDimmingMsg;
@@ -38,9 +40,7 @@ use crate::components::touchpad::touchpad::TouchpadMsg;
 use crate::components::touchpad::typing::TypingMsg;
 use crate::components::system::apu_mem::ApuMemMsg;
 use crate::components::system::battery::BatteryMsg;
-use crate::components::system::fan::FanMsg;
 use crate::components::system::gpu::GpuMsg;
-use crate::services::dbus::FanProfile;
 use crate::components::animatrix::{AnimatrixModel, AnimatrixMsg};
 use crate::components::aura::AuraPageModel;
 use crate::components::aura::AuraPageMsg;
@@ -86,6 +86,8 @@ enum AppPage {
     Home,
     Display,
     Keyboard,
+    KeyboardLight,
+    Fans,
     Aura,
     Animatrix,
     Touchpad,
@@ -100,6 +102,8 @@ impl AppPage {
             AppPage::Home => "home",
             AppPage::Display => "display",
             AppPage::Keyboard => "keyboard",
+            AppPage::KeyboardLight => "keyboard_light",
+            AppPage::Fans => "fans",
             AppPage::Aura => "aura",
             AppPage::Animatrix => "animatrix",
             AppPage::Touchpad => "touchpad",
@@ -139,6 +143,8 @@ pub struct AppModel {
     target_mode: Controller<TargetModeModel>,
     oled_care: Controller<OledCareModel>,
     color_gamut: Controller<ColorGamutModel>,
+    fans: Controller<FansModel>,
+    keyboard_light: Controller<KeyboardLightModel>,
     aura: Controller<AuraPageModel>,
     animatrix: Controller<AnimatrixModel>,
     fn_key: Controller<FnKeyModel>,
@@ -157,10 +163,10 @@ impl AppModel {
     ///
     /// Each `LoadProfile` message is the canonical entry point that tells a
     /// component to overwrite its in-memory state with the values from
-    /// `profile`. Grouped per page so the call sites stay readable.
+    /// `profile`. Grouped per page so the call sites stay readable. The power
+    /// profile is left out on purpose: only a click on it may change it.
     fn distribute_profile(&self, p: &crate::services::config::Profile) {
         // Display
-        self.fan.sender().emit(FanMsg::LoadProfile(FanProfile::from(p.fan_profile)));
         self.oled_dimming.sender().emit(OledDimmingMsg::LoadProfile(p.oled_dc_dimming));
         self.target_mode.sender().emit(TargetModeMsg::LoadProfile(p.target_mode_active));
         self.color_gamut.sender().emit(ColorGamutMsg::LoadProfile(p.color_profile_index));
@@ -186,6 +192,7 @@ impl AppModel {
             ac_index: p.kbd_timeout_battery_ac_index,
             battery_index: p.kbd_timeout_battery_only_index,
         });
+        self.keyboard_light.sender().emit(KeyboardLightMsg::LoadProfile(p.keyboard_light));
         self.aura.sender().emit(AuraPageMsg::LoadProfile {
             mode: p.aura_mode,
             zone: p.aura_zone,
@@ -353,6 +360,8 @@ impl SimpleComponent for AppModel {
         let target_mode = launch_component!(TargetModeModel, sender);
         let oled_care = launch_component!(OledCareModel, sender);
         let color_gamut = launch_component!(ColorGamutModel, sender);
+        let fans = launch_component!(FansModel, sender);
+        let keyboard_light = launch_component!(KeyboardLightModel, sender);
         let aura = launch_component!(AuraPageModel, sender);
         let animatrix = launch_component!(AnimatrixModel, sender);
         let fn_key = launch_component!(FnKeyModel, sender);
@@ -378,7 +387,7 @@ impl SimpleComponent for AppModel {
 
         let fan_sender = fan.sender().clone();
         let initial_fan_hotkey_enabled =
-            crate::services::config::AppConfig::load().fan_hotkey_enabled;
+            crate::services::config::AppConfig::load().power_profile_hotkey;
         let (fan_hotkey_tx, fan_hotkey_rx) =
             tokio::sync::watch::channel(initial_fan_hotkey_enabled);
         tokio::spawn(crate::services::fan_hotkey::run(fan_sender, fan_hotkey_rx));
@@ -445,6 +454,8 @@ impl SimpleComponent for AppModel {
             target_mode,
             oled_care,
             color_gamut,
+            fans,
+            keyboard_light,
             aura,
             animatrix,
             fn_key,
@@ -467,6 +478,8 @@ impl SimpleComponent for AppModel {
         let target_mode_widget = model.target_mode.widget();
         let oled_care_widget = model.oled_care.widget();
         let color_gamut_widget = model.color_gamut.widget();
+        let fans_widget = model.fans.widget();
+        let keyboard_light_widget = model.keyboard_light.widget();
         let aura_widget = model.aura.widget();
         let animatrix_widget = model.animatrix.widget();
         let fn_key_widget = model.fn_key.widget();
@@ -486,6 +499,12 @@ impl SimpleComponent for AppModel {
         display_page.add(target_mode_widget);
         display_page.add(oled_care_widget);
         display_page.add(color_gamut_widget);
+
+        let fans_page = adw::PreferencesPage::new();
+        fans_page.add(fans_widget);
+
+        let keyboard_light_page = adw::PreferencesPage::new();
+        keyboard_light_page.add(keyboard_light_widget);
 
         // Aura page hosts a Box of dynamic per-device PreferencesGroups
         // (built by AuraPageModel). PreferencesPage can't host non-PreferencesGroup
@@ -540,8 +559,9 @@ impl SimpleComponent for AppModel {
         let lang_group = build_language_and_autostart_group(&sender);
         system_page.add(&lang_group);
 
-        let legacy_group = build_legacy_migration_group(&sender);
-        system_page.add(&legacy_group);
+        if crate::services::migration::legacy_dir_exists() {
+            system_page.add(&build_legacy_migration_group(&sender));
+        }
 
         // Widget map for scroll-to-widget
 
@@ -562,6 +582,11 @@ impl SimpleComponent for AppModel {
             (
                 "color_gamut",
                 color_gamut_widget.clone().upcast::<gtk4::Widget>(),
+            ),
+            ("fans", fans_widget.clone().upcast::<gtk4::Widget>()),
+            (
+                "keyboard_light",
+                keyboard_light_widget.clone().upcast::<gtk4::Widget>(),
             ),
             ("aura", aura_widget.clone().upcast::<gtk4::Widget>()),
             ("animatrix", animatrix_widget.clone().upcast::<gtk4::Widget>()),
@@ -606,6 +631,8 @@ impl SimpleComponent for AppModel {
         content_stack.add_named(&home_scroll, Some(AppPage::Home.as_str()));
         content_stack.add_named(&display_page, Some(AppPage::Display.as_str()));
         content_stack.add_named(&keyboard_page, Some(AppPage::Keyboard.as_str()));
+        content_stack.add_named(&fans_page, Some(AppPage::Fans.as_str()));
+        content_stack.add_named(&keyboard_light_page, Some(AppPage::KeyboardLight.as_str()));
         content_stack.add_named(&aura_page, Some(AppPage::Aura.as_str()));
         content_stack.add_named(&animatrix_page, Some(AppPage::Animatrix.as_str()));
         content_stack.add_named(&touchpad_page, Some(AppPage::Touchpad.as_str()));
@@ -627,8 +654,9 @@ impl SimpleComponent for AppModel {
 
         let sorted_nav = Rc::new(sorted_nav_items());
 
-        sidebar_list.set_header_func(|row, _before| {
-            if row.index() == 1 {
+        // `before` is the previous visible row, and Home (0) is always visible.
+        sidebar_list.set_header_func(|row, before| {
+            if before.is_some_and(|before| before.index() == 0) {
                 let sep = gtk4::Separator::new(gtk4::Orientation::Horizontal);
                 sep.set_margin_top(4);
                 sep.set_margin_bottom(4);
@@ -639,7 +667,26 @@ impl SimpleComponent for AppModel {
             }
         });
 
-        for (icon_name, title_key, _page_name) in sorted_nav.iter() {
+        // A page is offered as long as this laptop can use one of its groups. Each
+        // component decides that for itself and hides its group otherwise.
+        let page_groups = |page: &str| -> Vec<gtk4::Widget> {
+            match page {
+                "display" => vec![
+                    oled_dimming_widget.clone().upcast(),
+                    target_mode_widget.clone().upcast(),
+                    oled_care_widget.clone().upcast(),
+                    color_gamut_widget.clone().upcast(),
+                ],
+                "fans" => vec![fans_widget.clone().upcast()],
+                "keyboard_light" => vec![keyboard_light_widget.clone().upcast()],
+                "aura" => vec![aura_widget.clone().upcast()],
+                "animatrix" => vec![animatrix_widget.clone().upcast()],
+                // These always have a group that works on every laptop.
+                _ => Vec::new(),
+            }
+        };
+
+        for (icon_name, title_key, page_name) in sorted_nav.iter() {
             let row = gtk4::ListBoxRow::new();
             let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
             hbox.set_margin_top(10);
@@ -653,6 +700,7 @@ impl SimpleComponent for AppModel {
             hbox.append(&icon);
             hbox.append(&label);
             row.set_child(Some(&hbox));
+            show_with_any_of(&row, page_groups(page_name));
             sidebar_list.append(&row);
         }
 
@@ -751,6 +799,14 @@ impl SimpleComponent for AppModel {
 
         root.set_hide_on_close(true);
 
+        // Logout and Ctrl+C quit like the tray does, so that components can clean up.
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            gtk4::glib::unix_signal_add_local(signal, || {
+                relm4::main_application().quit();
+                gtk4::glib::ControlFlow::Break
+            });
+        }
+
         // Relm4 calls window.present() internally after init() completes, which
         // overrides set_visible: false and forces the window to show. We schedule
         // a hide in the same GTK frame via idle_add_local_once so the window is
@@ -795,6 +851,23 @@ impl SimpleComponent for AppModel {
 // inside it and wires up the relevant signals. They are called from `init()`
 // so that the top-level component code stays focused on page composition.
 
+/// Shows `row` while at least one of `groups` is visible. No groups: always.
+fn show_with_any_of(row: &gtk4::ListBoxRow, groups: Vec<gtk4::Widget>) {
+    if groups.is_empty() {
+        return;
+    }
+    let groups = Rc::new(groups);
+    row.set_visible(groups.iter().any(|group| group.get_visible()));
+    for group in groups.iter() {
+        let (row, groups) = (row.downgrade(), Rc::downgrade(&groups));
+        group.connect_visible_notify(move |_| {
+            if let (Some(row), Some(groups)) = (row.upgrade(), groups.upgrade()) {
+                row.set_visible(groups.iter().any(|group| group.get_visible()));
+            }
+        });
+    }
+}
+
 /// Hint group hosted on the keyboard page. Surfaces the ASUS hardware-key
 /// shortcut help row plus two app-level toggles (fan-profile hotkey + OSD).
 ///
@@ -816,10 +889,10 @@ fn build_asus_key_hint_group(
     let fan_hotkey_row = adw::SwitchRow::new();
     fan_hotkey_row.set_title(&t!("fan_hotkey_enable_title"));
     fan_hotkey_row.set_subtitle(&t!("fan_hotkey_enable_subtitle"));
-    fan_hotkey_row.set_active(cfg.fan_hotkey_enabled);
+    fan_hotkey_row.set_active(cfg.power_profile_hotkey);
     fan_hotkey_row.connect_active_notify(move |row| {
         let active = row.is_active();
-        crate::services::config::AppConfig::update(|c| c.fan_hotkey_enabled = active);
+        crate::services::config::AppConfig::update(|c| c.power_profile_hotkey = active);
         let _ = fan_hotkey_tx.send(active);
     });
     group.add(&fan_hotkey_row);
@@ -879,6 +952,7 @@ fn build_language_and_autostart_group(
 
     let autostart_row = adw::SwitchRow::new();
     autostart_row.set_title(&t!("autostart_title"));
+    autostart_row.set_subtitle(&t!("autostart_subtitle"));
     autostart_row.set_active(crate::autostart::is_enabled());
     let sender_at = sender.clone();
     autostart_row.connect_active_notify(move |row| {
@@ -892,24 +966,17 @@ fn build_language_and_autostart_group(
 /// One-shot migration helper shown on the system page when an
 /// `ayuz-old` config directory exists from a pre-1.0 install.
 fn build_legacy_migration_group(sender: &ComponentSender<AppModel>) -> adw::PreferencesGroup {
-    let available = crate::services::migration::legacy_dir_exists();
-
     let group = adw::PreferencesGroup::new();
     group.set_title(&t!("legacy_migration_group_title"));
     group.set_description(Some(&t!("legacy_migration_group_desc")));
 
     let row = adw::ActionRow::new();
     row.set_title(&t!("legacy_migration_row_title"));
-    row.set_subtitle(&t!(if available {
-        "legacy_migration_row_subtitle_available"
-    } else {
-        "legacy_migration_row_subtitle_unavailable"
-    }));
+    row.set_subtitle(&t!("legacy_migration_row_subtitle_available"));
 
     let btn = gtk4::Button::with_label(&t!("legacy_migration_button"));
     btn.add_css_class("suggested-action");
     btn.set_valign(gtk4::Align::Center);
-    btn.set_sensitive(available);
 
     let sender_clone = sender.clone();
     btn.connect_clicked(move |_| {

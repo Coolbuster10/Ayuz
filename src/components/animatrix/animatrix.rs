@@ -488,6 +488,7 @@ impl Component for AnimatrixModel {
         adw::PreferencesGroup {
             set_title: &t!("animatrix_group_title"),
             set_description: Some(&t!("animatrix_group_desc")),
+            set_visible: model.hardware_type != AnimatrixHardwareType::Unsupported,
 
             // Hardware not present warning
             #[template]

@@ -30,8 +30,8 @@ use relm4::gtk;
 /// #[template]
 /// add = &DaemonWarningLabel {
 ///     #[watch]
-///     set_visible: !model.asusd_available,
-///     set_label: &t!("asusd_missing_warning"),
+///     set_visible: !model.kde_available,
+///     set_label: &t!("kde_required_warning"),
 /// },
 /// ```
 #[relm4::widget_template(pub)]

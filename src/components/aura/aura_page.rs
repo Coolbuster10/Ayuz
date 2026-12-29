@@ -16,22 +16,17 @@
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
-use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
-use rust_i18n::t;
 
 use crate::components::aura::aura_device::{AuraDeviceModel, AuraDeviceMsg};
 use crate::services::dbus::{self, AuraDeviceInfo, AuraDeviceKind};
 
 /// Top-level Aura page. Discovers every Aura device exposed by `asusd` and
-/// renders one [`AuraDeviceModel`] per device. Falls back to a status label
+/// renders one [`AuraDeviceModel`] per device. Stays hidden, and with it the page,
 /// when the daemon is missing or no Aura devices are reported.
 pub struct AuraPageModel {
     container: gtk::Box,
-    status_group: adw::PreferencesGroup,
-    daemon_label: gtk::Label,
-    no_devices_label: gtk::Label,
     devices: Vec<(AuraDeviceKind, Controller<AuraDeviceModel>)>,
     discovered: bool,
     pending_profile: Option<AuraDeviceMsg>,
@@ -57,10 +52,7 @@ pub enum AuraPageMsg {
 
 #[derive(Debug)]
 pub enum AuraPageCmd {
-    Discovered {
-        daemon_running: bool,
-        devices: Vec<AuraDeviceInfo>,
-    },
+    Discovered(Vec<AuraDeviceInfo>),
     DiscoveryError(String),
 }
 
@@ -76,6 +68,7 @@ impl Component for AuraPageModel {
         gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(24)
+            .visible(false)
             .build()
     }
 
@@ -84,39 +77,8 @@ impl Component for AuraPageModel {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
-        let status_group = adw::PreferencesGroup::new();
-        status_group.set_title(&t!("aura_group_title"));
-        status_group.set_description(Some(&t!("aura_group_desc")));
-
-        let daemon_label = gtk::Label::new(Some(&t!("aura_daemon_missing_warning")));
-        daemon_label.add_css_class("error");
-        daemon_label.set_wrap(true);
-        daemon_label.set_xalign(0.0);
-        daemon_label.set_margin_top(8);
-        daemon_label.set_margin_start(12);
-        daemon_label.set_margin_end(12);
-        daemon_label.set_margin_bottom(4);
-        daemon_label.set_visible(false);
-        status_group.add(&daemon_label);
-
-        let no_devices_label = gtk::Label::new(Some(&t!("aura_no_devices_info")));
-        no_devices_label.add_css_class("dim-label");
-        no_devices_label.set_wrap(true);
-        no_devices_label.set_xalign(0.0);
-        no_devices_label.set_margin_top(8);
-        no_devices_label.set_margin_start(12);
-        no_devices_label.set_margin_end(12);
-        no_devices_label.set_margin_bottom(4);
-        no_devices_label.set_visible(false);
-        status_group.add(&no_devices_label);
-
-        root.append(&status_group);
-
         let model = AuraPageModel {
             container: root.clone(),
-            status_group,
-            daemon_label,
-            no_devices_label,
             devices: Vec::new(),
             discovered: false,
             pending_profile: None,
@@ -125,19 +87,12 @@ impl Component for AuraPageModel {
         sender.command(move |out, shutdown| {
             shutdown
                 .register(async move {
-                    let daemon_running = dbus::is_asusd_running().await;
-                    if !daemon_running {
-                        out.emit(AuraPageCmd::Discovered {
-                            daemon_running: false,
-                            devices: Vec::new(),
-                        });
+                    if !dbus::is_asusd_running().await {
+                        out.emit(AuraPageCmd::Discovered(Vec::new()));
                         return;
                     }
                     match dbus::discover_aura_devices().await {
-                        Ok(devices) => out.emit(AuraPageCmd::Discovered {
-                            daemon_running: true,
-                            devices,
-                        }),
+                        Ok(devices) => out.emit(AuraPageCmd::Discovered(devices)),
                         Err(e) => out.emit(AuraPageCmd::DiscoveryError(e)),
                     }
                 })
@@ -196,16 +151,9 @@ impl Component for AuraPageModel {
         _root: &Self::Root,
     ) {
         match msg {
-            AuraPageCmd::Discovered {
-                daemon_running,
-                devices,
-            } => {
+            AuraPageCmd::Discovered(devices) => {
                 self.discovered = true;
-                self.daemon_label.set_visible(!daemon_running);
-                self.no_devices_label
-                    .set_visible(daemon_running && devices.is_empty());
-                self.status_group
-                    .set_visible(!daemon_running || devices.is_empty());
+                self.container.set_visible(!devices.is_empty());
 
                 for info in devices {
                     let label = format_device_subtitle(&info);
@@ -229,9 +177,6 @@ impl Component for AuraPageModel {
                 self.discovered = true;
                 self.pending_profile = None;
                 let _ = sender.output(e);
-                self.daemon_label.set_visible(false);
-                self.no_devices_label.set_visible(true);
-                self.status_group.set_visible(true);
             }
         }
     }

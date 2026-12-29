@@ -83,6 +83,24 @@ fn generate_profile_id() -> String {
     format!("{:x}{:04x}", t.as_secs(), t.subsec_millis())
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LightMode {
+    Off,
+    Static,
+    Breathing,
+    Rainbow,
+}
+
+/// Light of a HID LampArray keyboard, see [`crate::services::lamp_array`].
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyboardLight {
+    pub mode: LightMode,
+    pub color: [u8; 3],
+    /// 1 to 100 percent.
+    pub brightness: u8,
+}
+
 /// A named hardware + software preset that can be switched at runtime.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Profile {
@@ -92,6 +110,8 @@ pub struct Profile {
     pub icon: String,
 
     // Display
+    /// Not used any more: the power profile changes only when the user clicks
+    /// it. Kept because Ayuz 1.1.x cannot load a config without this field.
     pub fan_profile: u32,
     pub oled_dc_dimming: u32,
     pub target_mode_active: bool,
@@ -156,6 +176,10 @@ pub struct Profile {
     pub aura_speed: String,
     #[serde(default = "default_aura_direction")]
     pub aura_direction: String,
+
+    /// `None` until the user picks a light, so that Ayuz leaves the keyboard alone.
+    #[serde(default)]
+    pub keyboard_light: Option<KeyboardLight>,
 
     // AniMatrix LED panel
     #[serde(default = "default_animatrix_enable")]
@@ -223,6 +247,7 @@ impl Default for Profile {
             aura_colour2_b: 0,
             aura_speed: "Med".to_string(),
             aura_direction: "Right".to_string(),
+            keyboard_light: None,
             animatrix_enable_display: true,
             animatrix_brightness: 2,
             animatrix_builtins_enabled: true,
@@ -247,8 +272,10 @@ pub struct AppConfig {
     pub skip_legacy_migration: bool,
     #[serde(default = "default_true", alias = "show_fan_osd")]
     pub fan_osd_enabled: bool,
-    #[serde(default = "default_true")]
-    pub fan_hotkey_enabled: bool,
+    /// FN+F changes the power profile. A new name, because the old
+    /// `fan_hotkey_enabled` was on without the user having chosen it.
+    #[serde(default)]
+    pub power_profile_hotkey: bool,
 
     // ── Profile management ───────────────────────────────────────────────────
     #[serde(default)]
@@ -263,7 +290,7 @@ impl Default for AppConfig {
             language: default_language(),
             skip_legacy_migration: false,
             fan_osd_enabled: true,
-            fan_hotkey_enabled: true,
+            power_profile_hotkey: false,
             active_profile_id: String::new(),
             profiles: vec![],
         }

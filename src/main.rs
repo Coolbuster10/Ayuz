@@ -44,6 +44,12 @@ fn load_css() {
 
 fn main() {
     tracing_subscriber::fmt::init();
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("ayuz: {}", rust_i18n::t!("error_running_as_root"));
+        std::process::exit(1);
+    }
+
     let config = services::config::AppConfig::load();
     rust_i18n::set_locale(&config.language);
 

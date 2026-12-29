@@ -65,6 +65,8 @@ impl Component for NumberpadModel {
         adw::PreferencesGroup {
             set_title: &t!("numberpad_group_title"),
             set_description: Some(&t!("numberpad_group_desc")),
+            #[watch]
+            set_visible: !matches!(model.status, NumberpadStatus::NoHardware),
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {

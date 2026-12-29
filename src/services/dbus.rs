@@ -133,8 +133,76 @@ pub async fn check_asusd_available() -> bool {
     }
 }
 
-/// Reads the current battery charge end-threshold from `asusd` (typically 80 or 100).
+// ── Without asusd ────────────────────────────────────────────────────────────
+//
+// power-profiles-daemon and UPower offer the power profile and the charge limit
+// on any laptop, and let the active user change them without a password.
+
+#[zbus::proxy(
+    interface = "org.freedesktop.UPower.PowerProfiles",
+    default_service = "org.freedesktop.UPower.PowerProfiles",
+    default_path = "/org/freedesktop/UPower/PowerProfiles"
+)]
+trait PowerProfiles {
+    #[zbus(property)]
+    fn active_profile(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn set_active_profile(&self, value: &str) -> zbus::Result<()>;
+}
+
+proxy_singleton!(POWER_PROFILES_PROXY, power_profiles_proxy, PowerProfilesProxy);
+
+#[zbus::proxy(
+    interface = "org.freedesktop.UPower.Device",
+    default_service = "org.freedesktop.UPower"
+)]
+trait UPowerDevice {
+    #[zbus(property)]
+    fn charge_threshold_supported(&self) -> zbus::Result<bool>;
+    fn enable_charge_threshold(&self, enable: bool) -> zbus::Result<()>;
+}
+
+/// Directory of the battery whose charge limit the kernel can set.
+fn battery_with_charge_limit() -> Option<std::path::PathBuf> {
+    std::fs::read_dir(crate::sys_paths::SYS_POWER_SUPPLY_DIR)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|dir| dir.join("charge_control_end_threshold").exists())
+}
+
+async fn upower_battery() -> Result<UPowerDeviceProxy<'static>, String> {
+    let unavailable = || t!("error_charge_limit_unavailable").to_string();
+    let dir = battery_with_charge_limit().ok_or_else(unavailable)?;
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let conn = system_bus_connection().await?;
+    UPowerDeviceProxy::builder(&conn)
+        .path(format!("/org/freedesktop/UPower/devices/battery_{name}"))
+        .map_err(|_| unavailable())?
+        .build()
+        .await
+        .map_err(|_| unavailable())
+}
+
+/// Returns `true` if asusd or UPower can change the charge limit.
+pub async fn check_charge_limit_available() -> bool {
+    if check_asusd_available().await {
+        return get_charge_limit().await.is_ok();
+    }
+    match upower_battery().await {
+        Ok(battery) => battery.charge_threshold_supported().await.unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// Reads the current battery charge end-threshold (typically 80 or 100).
 pub async fn get_charge_limit() -> Result<u8, String> {
+    if !check_asusd_available().await {
+        return battery_with_charge_limit()
+            .and_then(|dir| std::fs::read_to_string(dir.join("charge_control_end_threshold")).ok())
+            .and_then(|text| text.trim().parse().ok())
+            .ok_or_else(|| t!("error_charge_limit_unavailable").to_string());
+    }
     let proxy = platform_proxy().await?;
     proxy
         .charge_control_end_threshold()
@@ -142,10 +210,19 @@ pub async fn get_charge_limit() -> Result<u8, String> {
         .map_err(|e| t!("error_charge_limit_read", error = e.to_string()).to_string())
 }
 
-/// Sets the battery charge end-threshold via `asusd` and returns the applied value.
+/// Sets the battery charge end-threshold and returns the applied value.
 ///
-/// Pass `80` for maintenance/health mode or `100` for a full charge.
+/// Pass `80` for maintenance/health mode or `100` for a full charge. UPower
+/// knows only these two: its limit (80 % unless the vendor set another) on or off.
 pub async fn set_charge_limit(value: u8) -> Result<u8, String> {
+    if !check_asusd_available().await {
+        upower_battery()
+            .await?
+            .enable_charge_threshold(value < 100)
+            .await
+            .map_err(|e| t!("error_charge_limit_write", error = e.to_string()).to_string())?;
+        return Ok(value);
+    }
     let proxy = platform_proxy().await?;
     proxy
         .set_charge_control_end_threshold(value)
@@ -154,8 +231,20 @@ pub async fn set_charge_limit(value: u8) -> Result<u8, String> {
     Ok(value)
 }
 
-/// Reads the active fan/platform profile from `asusd`.
+/// Reads the active power profile from `asusd`, or else from power-profiles-daemon.
 pub async fn get_fan_profile() -> Result<FanProfile, String> {
+    if !check_asusd_available().await {
+        let name = power_profiles_proxy()
+            .await?
+            .active_profile()
+            .await
+            .map_err(|e| t!("error_fan_profile_read", error = e.to_string()).to_string())?;
+        return Ok(match name.as_str() {
+            "performance" => FanProfile::Performance,
+            "power-saver" => FanProfile::Quiet,
+            _ => FanProfile::Balanced,
+        });
+    }
     let proxy = platform_proxy().await?;
     proxy
         .platform_profile()
@@ -164,13 +253,27 @@ pub async fn get_fan_profile() -> Result<FanProfile, String> {
         .map_err(|e| t!("error_fan_profile_read", error = e.to_string()).to_string())
 }
 
-/// Applies a fan/platform profile via `asusd` and returns the applied profile on success.
+/// Applies a power profile and returns the applied one on success. Call this only
+/// for a click or key press of the user, never on start or as a side effect.
 ///
 /// If the requested profile is [`FanProfile::Quiet`] and the daemon returns a
 /// `NotSupported` error (e.g. on TUF laptops that only expose `low-power`),
 /// the function automatically retries with [`FanProfile::LowPower`] and returns
 /// that variant on success.
 pub async fn set_fan_profile(profile: FanProfile) -> Result<FanProfile, String> {
+    if !check_asusd_available().await {
+        let name = match profile {
+            FanProfile::Performance => "performance",
+            FanProfile::Balanced => "balanced",
+            FanProfile::Quiet | FanProfile::LowPower => "power-saver",
+        };
+        return power_profiles_proxy()
+            .await?
+            .set_active_profile(name)
+            .await
+            .map(|()| profile)
+            .map_err(|e| t!("error_fan_profile_write", error = e.to_string()).to_string());
+    }
     let proxy = platform_proxy().await?;
     match proxy.set_platform_profile(profile as u32).await {
         Ok(_) => Ok(profile),

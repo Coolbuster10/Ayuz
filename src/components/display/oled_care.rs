@@ -63,6 +63,7 @@ impl Component for OledCareModel {
         adw::PreferencesGroup {
             set_title: &t!("oled_care_group_title"),
             set_description: Some(&t!("oled_care_group_desc")),
+            set_visible: model.panel_ctrl_available,
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {

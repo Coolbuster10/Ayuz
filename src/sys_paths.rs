@@ -26,6 +26,8 @@ pub const SYS_LOAD_AVG: &str = "/proc/loadavg";
 pub const SYS_MEM_INFO: &str = "/proc/meminfo";
 pub const SYS_THERMAL_ZONE0_TEMP: &str = "/sys/class/thermal/thermal_zone0/temp";
 pub const SYS_MEM_SLEEP: &str = "/sys/power/mem_sleep";
+/// Level that the keyboard light key sets, 0 to 3.
+pub const SYS_KBD_BACKLIGHT: &str = "/sys/class/leds/asus::kbd_backlight/brightness";
 pub const DEV_UINPUT: &str = "/dev/uinput";
 pub const PROC_BUS_INPUT_DEVICES: &str = "/proc/bus/input/devices";
 /// hwmon devices; the CPU temperature is read from the CPU driver's sensor

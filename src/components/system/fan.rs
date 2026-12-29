@@ -19,6 +19,8 @@ use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::prelude::*;
 use rust_i18n::t;
+use std::cell::Cell;
+use std::rc::Rc;
 
 use crate::components::system::fan_osd;
 use crate::services::config::AppConfig;
@@ -49,12 +51,15 @@ fn profiles_equivalent(a: FanProfile, b: FanProfile) -> bool {
     )
 }
 
-/// State for the fan profile settings component.
+/// Power profile settings. The profile changes only when the user clicks a row or,
+/// if they turned it on, presses FN+F. Starting Ayuz or activating one of its
+/// profiles never changes it.
 pub struct FanModel {
-    /// Whether the `asusd` daemon is reachable; disables all controls when `false`.
-    asusd_available: bool,
-    /// The currently active fan profile, used to suppress no-op toggle callbacks.
-    current_profile: FanProfile,
+    /// The active power profile, whoever set it. `None` hides the group: neither
+    /// asusd nor power-profiles-daemon has answered.
+    current_profile: Option<FanProfile>,
+    /// Set while [`Self::show`] moves the radio button, so that it is not taken for a click.
+    showing: Rc<Cell<bool>>,
     check_performance: gtk::CheckButton,
     check_balanced: gtk::CheckButton,
     check_quiet: gtk::CheckButton,
@@ -63,10 +68,10 @@ pub struct FanModel {
 /// Input messages for the fan profile component.
 #[derive(Debug)]
 pub enum FanMsg {
-    /// Switch to the given fan profile and persist the choice.
+    /// The user clicked this profile.
     ChangeProfile(FanProfile),
-    /// Apply a profile without saving (called when switching hardware profiles).
-    LoadProfile(FanProfile),
+    /// The group came into view: something else may have changed the profile.
+    Refresh,
     /// Cycle to the next profile (triggered by the FN+F global hotkey).
     CycleFromHotkey,
 }
@@ -74,20 +79,15 @@ pub enum FanMsg {
 /// Async command results for the fan profile component.
 #[derive(Debug)]
 pub enum FanCommandOutput {
-    /// Result of the initial `asusd` availability check.
-    AsusdChecked(bool),
-    /// Initial profile read on startup — sync state without showing the OSD.
-    InitialProfile(FanProfile),
+    /// The profile that is active now — sync state without showing the OSD.
+    ProfileRead(FanProfile),
     /// Confirmation that the profile was successfully applied.
     ProfileSet(FanProfile),
     /// Setting the profile failed; carries the previous profile for rollback.
     SetError {
-        previous: FanProfile,
-        persist_rollback: bool,
+        previous: Option<FanProfile>,
         error: String,
     },
-    /// An error message to forward as a toast notification.
-    Error(String),
 }
 
 #[relm4::component(pub)]
@@ -101,21 +101,15 @@ impl Component for FanModel {
         adw::PreferencesGroup {
             set_title: &t!("fan_group_title"),
             set_description: Some(&t!("fan_group_desc")),
-
-            #[template]
-            add = &crate::components::widgets::DaemonWarningLabel {
-                #[watch]
-                set_visible: !model.asusd_available,
-                set_label: &t!("asusd_missing_warning"),
-            },
+            #[watch]
+            set_visible: model.current_profile.is_some(),
+            connect_map => FanMsg::Refresh,
 
             add = &adw::ActionRow {
                 set_title: &t!("fan_performance_title"),
                 set_subtitle: &t!("fan_performance_subtitle"),
                 add_prefix = &model.check_performance.clone(),
                 set_activatable_widget: Some(&model.check_performance),
-                #[watch]
-                set_sensitive: model.asusd_available,
             },
 
             add = &adw::ActionRow {
@@ -123,8 +117,6 @@ impl Component for FanModel {
                 set_subtitle: &t!("fan_balanced_subtitle"),
                 add_prefix = &model.check_balanced.clone(),
                 set_activatable_widget: Some(&model.check_balanced),
-                #[watch]
-                set_sensitive: model.asusd_available,
             },
 
             add = &adw::ActionRow {
@@ -132,8 +124,6 @@ impl Component for FanModel {
                 set_subtitle: &t!("fan_quiet_subtitle"),
                 add_prefix = &model.check_quiet.clone(),
                 set_activatable_widget: Some(&model.check_quiet),
-                #[watch]
-                set_sensitive: model.asusd_available,
             },
         }
     }
@@ -150,30 +140,24 @@ impl Component for FanModel {
         check_balanced.set_group(Some(&check_performance));
         check_quiet.set_group(Some(&check_performance));
 
-        let config = AppConfig::load();
-        let saved_profile = FanProfile::from(config.active_profile().fan_profile);
-        match saved_profile {
-            FanProfile::Performance => check_performance.set_active(true),
-            FanProfile::Balanced => check_balanced.set_active(true),
-            FanProfile::Quiet | FanProfile::LowPower => check_quiet.set_active(true),
-        }
-
+        let showing = Rc::new(Cell::new(false));
         for (btn, profile) in [
             (&check_performance, FanProfile::Performance),
             (&check_balanced, FanProfile::Balanced),
             (&check_quiet, FanProfile::Quiet),
         ] {
             let sender = sender.clone();
+            let showing = showing.clone();
             btn.connect_toggled(move |b| {
-                if b.is_active() {
+                if b.is_active() && !showing.get() {
                     sender.input(FanMsg::ChangeProfile(profile));
                 }
             });
         }
 
         let model = FanModel {
-            asusd_available: false,
-            current_profile: saved_profile,
+            current_profile: None,
+            showing,
             check_performance,
             check_balanced,
             check_quiet,
@@ -181,109 +165,47 @@ impl Component for FanModel {
 
         let widgets = view_output!();
 
-        sender.command(move |out, shutdown| {
-            shutdown
-                .register(async move {
-                    let available = dbus::check_asusd_available().await;
-                    out.emit(FanCommandOutput::AsusdChecked(available));
-
-                    if !available {
-                        return;
-                    }
-
-                    match dbus::get_fan_profile().await {
-                        Ok(current) if profiles_equivalent(current, saved_profile) => {
-                            out.emit(FanCommandOutput::InitialProfile(current));
-                        }
-                        Ok(_) => match dbus::set_fan_profile(saved_profile).await {
-                            // Use InitialProfile on startup sync so the OSD does not flash on launch.
-                            Ok(p) => out.emit(FanCommandOutput::InitialProfile(p)),
-                            Err(e) => out.emit(FanCommandOutput::Error(e)),
-                        },
-                        Err(e) => out.emit(FanCommandOutput::Error(e)),
-                    }
-                })
-                .drop_on_shutdown()
-        });
+        sender.input(FanMsg::Refresh);
 
         ComponentParts { model, widgets }
     }
 
     fn update(&mut self, msg: FanMsg, sender: ComponentSender<Self>, _root: &Self::Root) {
-        match msg {
-            FanMsg::ChangeProfile(profile) => {
-                if !self.asusd_available || profiles_equivalent(profile, self.current_profile) {
-                    return;
-                }
-                let previous = self.current_profile;
-                self.current_profile = profile;
-                AppConfig::update(|c| c.active_profile_mut().fan_profile = profile as u32);
-
-                sender.command(move |out, shutdown| {
+        let target = match msg {
+            FanMsg::Refresh => {
+                sender.command(|out, shutdown| {
                     shutdown
                         .register(async move {
-                            match dbus::set_fan_profile(profile).await {
-                                Ok(p) => out.emit(FanCommandOutput::ProfileSet(p)),
-                                Err(error) => out.emit(FanCommandOutput::SetError {
-                                    previous,
-                                    persist_rollback: true,
-                                    error,
-                                }),
+                            if let Ok(profile) = dbus::get_fan_profile().await {
+                                out.emit(FanCommandOutput::ProfileRead(profile));
                             }
                         })
                         .drop_on_shutdown()
                 });
+                return;
             }
-            FanMsg::CycleFromHotkey => {
-                if !self.asusd_available {
-                    return;
-                }
-                let previous = self.current_profile;
-                let target = next_profile(self.current_profile);
-                self.current_profile = target;
-                AppConfig::update(|c| c.active_profile_mut().fan_profile = target as u32);
-
-                self.sync_radio_buttons(target);
-
-                sender.command(move |out, shutdown| {
-                    shutdown
-                        .register(async move {
-                            match dbus::set_fan_profile(target).await {
-                                Ok(p) => out.emit(FanCommandOutput::ProfileSet(p)),
-                                Err(error) => out.emit(FanCommandOutput::SetError {
-                                    previous,
-                                    persist_rollback: true,
-                                    error,
-                                }),
-                            }
-                        })
-                        .drop_on_shutdown()
-                });
-            }
-            FanMsg::LoadProfile(profile) => {
-                if !self.asusd_available || profiles_equivalent(profile, self.current_profile) {
-                    return;
-                }
-                let previous = self.current_profile;
-                self.current_profile = profile;
-                self.sync_radio_buttons(profile);
-
-                sender.command(move |out, shutdown| {
-                    shutdown
-                        .register(async move {
-                            match dbus::set_fan_profile(profile).await {
-                                Ok(p) => out.emit(FanCommandOutput::ProfileSet(p)),
-                                Err(error) => out.emit(FanCommandOutput::SetError {
-                                    previous,
-                                    persist_rollback: false,
-                                    error,
-                                }),
-                            }
-                        })
-                        .drop_on_shutdown()
-                });
-            }
+            FanMsg::ChangeProfile(profile) => profile,
+            FanMsg::CycleFromHotkey => match self.current_profile {
+                Some(current) => next_profile(current),
+                None => return,
+            },
+        };
+        let previous = self.current_profile;
+        if previous.is_none_or(|current| profiles_equivalent(target, current)) {
+            return;
         }
+        self.show(target);
+
+        sender.command(move |out, shutdown| {
+            shutdown
+                .register(async move {
+                    match dbus::set_fan_profile(target).await {
+                        Ok(p) => out.emit(FanCommandOutput::ProfileSet(p)),
+                        Err(error) => out.emit(FanCommandOutput::SetError { previous, error }),
+                    }
+                })
+                .drop_on_shutdown()
+        });
     }
 
     fn update_cmd(
@@ -293,13 +215,7 @@ impl Component for FanModel {
         _root: &Self::Root,
     ) {
         match msg {
-            FanCommandOutput::AsusdChecked(available) => {
-                self.asusd_available = available;
-            }
-            FanCommandOutput::InitialProfile(profile) => {
-                self.current_profile = profile;
-                self.sync_radio_buttons(profile);
-            }
+            FanCommandOutput::ProfileRead(profile) => self.show(profile),
             FanCommandOutput::ProfileSet(profile) => {
                 let name = match profile {
                     FanProfile::Balanced => "Balanced",
@@ -308,35 +224,29 @@ impl Component for FanModel {
                     FanProfile::LowPower => "LowPower",
                 };
                 tracing::info!("{}", t!("fan_profile_set", profile = name));
-                self.current_profile = profile;
+                self.show(profile);
                 fan_osd::show(profile, AppConfig::load().fan_osd_enabled);
             }
-            FanCommandOutput::SetError {
-                previous,
-                persist_rollback,
-                error,
-            } => {
-                self.current_profile = previous;
-                self.sync_radio_buttons(previous);
-                if persist_rollback {
-                    AppConfig::update(|c| c.active_profile_mut().fan_profile = previous as u32);
+            FanCommandOutput::SetError { previous, error } => {
+                if let Some(previous) = previous {
+                    self.show(previous);
                 }
                 let _ = sender.output(error);
-            }
-            FanCommandOutput::Error(e) => {
-                let _ = sender.output(e);
             }
         }
     }
 }
 
 impl FanModel {
-    fn sync_radio_buttons(&self, profile: FanProfile) {
-        self.check_performance
-            .set_active(profile == FanProfile::Performance);
-        self.check_balanced
-            .set_active(profile == FanProfile::Balanced);
-        self.check_quiet
-            .set_active(profile == FanProfile::Quiet || profile == FanProfile::LowPower);
+    fn show(&mut self, profile: FanProfile) {
+        self.current_profile = Some(profile);
+        self.showing.set(true);
+        match profile {
+            FanProfile::Performance => &self.check_performance,
+            FanProfile::Balanced => &self.check_balanced,
+            FanProfile::Quiet | FanProfile::LowPower => &self.check_quiet,
+        }
+        .set_active(true);
+        self.showing.set(false);
     }
 }

@@ -57,6 +57,8 @@ impl Component for FnKeyModel {
         adw::PreferencesGroup {
             set_title: &t!("fn_key_group_title"),
             set_description: Some(&t!("fn_key_group_desc")),
+            #[watch]
+            set_visible: model.grubby_available,
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {

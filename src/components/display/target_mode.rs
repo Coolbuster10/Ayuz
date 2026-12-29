@@ -52,6 +52,7 @@ impl Component for TargetModeModel {
         adw::PreferencesGroup {
             set_title: &t!("target_mode_group_title"),
             set_description: Some(&t!("target_mode_group_desc")),
+            set_visible: model.kde_available,
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {

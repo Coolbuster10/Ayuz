@@ -21,6 +21,23 @@
 
 ---
 
+## This fork: Vivobook S14 M5406WA
+
+Changed by Coolbuster10 on 2026-12-29, based on [Traciges/Ayuz](https://github.com/Traciges/Ayuz) 1.1.12.
+
+- **Fans**: temperatures, fan speeds, modes and a curve you can drag, through the service of [vivobook-fan-curve](https://github.com/Coolbuster10/vivobook-fan-curve). The service checks and saves the curve. The page is hidden when the service is not installed.
+- **Keyboard Light**: color, brightness, off, breathing and rainbow for the ITE5570 (`0018:0B05:5570`), with standard HID LampArray reports only. Ayuz restores the light when it starts and after sleep. To get it back after login, turn on *Launch on System Startup*.
+- Pages and groups that the laptop cannot use are hidden. Without `asusd`, the power profile uses power-profiles-daemon and the charge limit uses UPower.
+- Ayuz refuses to run as root. It changes the power profile only when you click it, or press FN+F if you turned that on (off by default).
+
+The keyboard light needs access to this one device. Run once:
+
+```sh
+echo 'SUBSYSTEM=="hidraw", KERNELS=="0018:0B05:5570.*", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-ayuz-keyboard-light.rules && sudo udevadm control --reload && sudo udevadm trigger -s hidraw
+```
+
+Thanks to [vrgb](https://github.com/vrgb-dev/vrgb) (MIT), which showed that this keyboard follows the standard. No code of it is used.
+
 ## Screenshots
 
 <table align="center">

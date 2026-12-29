@@ -72,6 +72,7 @@ impl Component for OledDimmingModel {
         adw::PreferencesGroup {
             set_title: &t!("oled_dimming_group_title"),
             set_description: Some(&t!("oled_dimming_group_desc")),
+            set_visible: model.kde_available,
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {

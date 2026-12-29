@@ -60,7 +60,7 @@ fn find_hotkey_device() -> Option<Device> {
 }
 
 /// Watches the ASUS fan key and emits [`FanMsg::CycleFromHotkey`] on each press,
-/// gated by `enabled_rx` (mirrors the `fan_hotkey_enabled` config flag).
+/// gated by `enabled_rx` (mirrors the `power_profile_hotkey` config flag).
 pub async fn run(sender: relm4::Sender<FanMsg>, enabled_rx: watch::Receiver<bool>) {
     let device = match find_hotkey_device() {
         Some(d) => d,

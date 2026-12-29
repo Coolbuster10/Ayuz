@@ -75,6 +75,7 @@ impl Component for ColorGamutModel {
         adw::PreferencesGroup {
             set_title: &t!("color_gamut_group_title"),
             set_description: Some(&t!("color_gamut_group_desc")),
+            set_visible: model.kde_available,
 
             #[template]
             add = &crate::components::widgets::DaemonWarningLabel {
