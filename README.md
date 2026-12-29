@@ -25,10 +25,34 @@
 
 Changed by Coolbuster10 on 2026-12-29, based on [Traciges/Ayuz](https://github.com/Traciges/Ayuz) 1.1.12.
 
-- **Fans**: temperatures, fan speeds, modes and a curve you can drag, through the service of [vivobook-fan-curve](https://github.com/Coolbuster10/vivobook-fan-curve). The service checks and saves the curve. The page is hidden when the service is not installed.
-- **Keyboard Light**: color, brightness, off, breathing and rainbow for the ITE5570 (`0018:0B05:5570`), with standard HID LampArray reports only. Ayuz restores the light when it starts and after sleep. To get it back after login, turn on *Launch on System Startup*.
+- **Fans**: temperatures, fan speeds, modes and your own curve with 5 or 6 dots, through the service of [vivobook-fan-curve](https://github.com/Coolbuster10/vivobook-fan-curve). The service checks and saves the curve. The page is hidden when the service is not installed.
+- **Keyboard Light**: color, brightness, off, breathing and rainbow for the ITE5570 (`0018:0B05:5570`), with standard HID LampArray reports only. The light comes back after sleep, and after login if *Launch on System Startup* is on.
+- **Touchpad gestures**: volume at the left edge, brightness at the right, seeking at the top, and a tap in the middle of the top edge for play/pause. Each one can be turned off. Seeking uses MPRIS; a player without it gets arrow keys, but only while its window is in front.
+- **OLED features on GNOME**: see below.
 - Pages and groups that the laptop cannot use are hidden. Without `asusd`, the power profile uses power-profiles-daemon and the charge limit uses UPower.
 - Ayuz refuses to run as root. It changes the power profile only when you click it, or press FN+F if you turned that on (off by default).
+
+### GNOME extension
+
+Dimming, Target Mode, hiding the top bar, its transparency, Pixel Refresh, and GNOME's own overlay for the gestures need the small extension in `gnome-extension/`. Install it on the *Display* page or with `ayuz --install-gnome-extension`, then log out and in once. Everything in it is off until you turn it on.
+
+If the desktop misbehaves, turn it off, from a text console (Ctrl+Alt+F3) if need be:
+
+```sh
+gnome-extensions disable ayuz-oled@coolbuster10.github.io
+# or, if that does not answer, remove it and log in again:
+rm -r ~/.local/share/gnome-shell/extensions/ayuz-oled@coolbuster10.github.io
+```
+
+Super+Alt+0 sets the dimming back to 100 %.
+
+### Two programs
+
+`ayuz` is the window. Closing it ends the process, unless a feature needs it (then it stays in the tray). `ayuz-background` has no window code and does only what must always run: gestures, moving light effects, and restoring the light. It ends by itself when all of that is off.
+
+`tests/memory/run.py` fails if the window needs more than 150 MB, the background program more than 30 MB, or memory does not come back. It takes about a minute, in an invisible GNOME session of its own.
+
+### Install
 
 Build and install for your user only, next to the original Ayuz: `cargo build --release && packaging/install-user.sh`. It has its own menu entry, "Ayuz (Vivobook)", and its own settings.
 
